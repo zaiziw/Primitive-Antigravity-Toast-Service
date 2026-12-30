@@ -25,7 +25,12 @@ use windows::Win32::UI::Accessibility::{
     UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
     UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+};
+
+const COLD_START_WARMUP_MAX_MS: u64 = 1200;
+const COLD_START_POLL_INTERVAL_MS: u64 = 80;
 
 #[derive(Debug, Clone)]
 pub struct JumpTarget {
@@ -104,6 +109,8 @@ struct ListFingerprint {
 
 #[derive(Debug, Clone, Default)]
 pub struct JumpTrace {
+    pub cold_start_wait_ms: u128,
+    pub cold_start_retried: bool,
     pub tier1_ms: u128,
     pub tier15_ms: u128,
     pub tier15_groups_checked: u32,
@@ -991,21 +998,24 @@ fn build_list_fingerprint(
     }
 }
 
-/// Discovers pre-existing in-DOM dialog `Window`s and the top-bar `"搜索对话"` /
-/// `"Search Conversations"` button in a SINGLE cached UIA pass (~150ms total),
-/// called only when Tier 1 misses.
-fn discover_tier2_targets(
-    automation: &IUIAutomation,
-    hwnd: HWND,
-) -> Option<Tier2Discover> {
-    let root = unsafe { automation.ElementFromHandle(hwnd) }.ok()?;
-    let win_cond = unsafe {
-        automation.CreatePropertyCondition(
-            UIA_ControlTypePropertyId,
-            &VARIANT::from(UIA_WindowControlTypeId.0),
-        )
-    }
-    .ok()?;
+struct Tier1ScanResult {
+    outcome: Option<JumpOutcome>,
+    anchors: Vec<SidebarAnchor>,
+    total_hyperlinks_seen: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiaTreeProbe {
+    NotReady,
+    HasHyperlinks,
+    HasSearchButtonOnly,
+}
+
+fn should_retry_tier1_after_probe(probe: UiaTreeProbe) -> bool {
+    matches!(probe, UiaTreeProbe::HasHyperlinks)
+}
+
+fn create_search_button_condition(automation: &IUIAutomation) -> Option<IUIAutomationCondition> {
     let btn_cond = unsafe {
         automation.CreatePropertyCondition(
             UIA_ControlTypePropertyId,
@@ -1025,7 +1035,25 @@ fn discover_tier2_targets(
     }
     .ok()?;
     let name_or = unsafe { automation.CreateOrCondition(&zh_name, &en_name) }.ok()?;
-    let search_btn_cond = unsafe { automation.CreateAndCondition(&btn_cond, &name_or) }.ok()?;
+    unsafe { automation.CreateAndCondition(&btn_cond, &name_or) }.ok()
+}
+
+/// Discovers pre-existing in-DOM dialog `Window`s and the top-bar `"搜索对话"` /
+/// `"Search Conversations"` button in a SINGLE cached UIA pass (~150ms total),
+/// called only when Tier 1 misses.
+fn discover_tier2_targets(
+    automation: &IUIAutomation,
+    hwnd: HWND,
+) -> Option<Tier2Discover> {
+    let root = unsafe { automation.ElementFromHandle(hwnd) }.ok()?;
+    let win_cond = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_WindowControlTypeId.0),
+        )
+    }
+    .ok()?;
+    let search_btn_cond = create_search_button_condition(automation)?;
     let combined = unsafe { automation.CreateOrCondition(&win_cond, &search_btn_cond) }.ok()?;
 
     let cache_req = unsafe { automation.CreateCacheRequest() }.ok()?;
@@ -1436,6 +1464,77 @@ fn try_invoke_via_collapsed_sidebar_groups(
 /// 1. Exact `/c/<conversation_id>` match from cached `IUIAutomationValuePattern::CachedValue` across all windows.
 /// 2. Title fallback (`CachedName == conversation_hint`, whitespace/case normalized) when no ID is given
 ///    or no sidebar node matched by ID across all windows (never overriding an explicit conflicting `/c/<id>`).
+fn probe_windows_uia_readiness(
+    automation: &IUIAutomation,
+    windows: &[WindowCandidate],
+    hyperlink_cond: &IUIAutomationCondition,
+    search_btn_cond: &IUIAutomationCondition,
+) -> UiaTreeProbe {
+    let mut saw_search_btn = false;
+    for cand in windows {
+        let Ok(root) = (unsafe { automation.ElementFromHandle(cand.hwnd) }) else {
+            continue;
+        };
+        if unsafe { root.FindFirst(TreeScope_Descendants, hyperlink_cond).is_ok() } {
+            return UiaTreeProbe::HasHyperlinks;
+        }
+        if !saw_search_btn
+            && unsafe { root.FindFirst(TreeScope_Descendants, search_btn_cond).is_ok() }
+        {
+            saw_search_btn = true;
+        }
+    }
+    if saw_search_btn {
+        UiaTreeProbe::HasSearchButtonOnly
+    } else {
+        UiaTreeProbe::NotReady
+    }
+}
+
+/// Waits briefly for Chromium/Electron to finish hydrating its lazy accessibility tree
+/// after the very first UIA query on a freshly launched Antigravity window.
+fn wait_for_uia_tree_ready(
+    automation: &IUIAutomation,
+    windows: &[WindowCandidate],
+    best_hwnd: HWND,
+    cancel_check: &dyn Fn() -> bool,
+) -> UiaTreeProbe {
+    let Some(hyperlink_cond) = (unsafe {
+        automation
+            .CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_HyperlinkControlTypeId.0),
+            )
+            .ok()
+    }) else {
+        return UiaTreeProbe::NotReady;
+    };
+    let Some(search_btn_cond) = create_search_button_condition(automation) else {
+        return UiaTreeProbe::NotReady;
+    };
+
+    if unsafe { IsIconic(best_hwnd).as_bool() } {
+        let _ = bring_window_to_foreground(best_hwnd);
+    }
+
+    let started = Instant::now();
+    let max_wait = Duration::from_millis(COLD_START_WARMUP_MAX_MS);
+    loop {
+        if cancel_check() {
+            return UiaTreeProbe::NotReady;
+        }
+        let probe =
+            probe_windows_uia_readiness(automation, windows, &hyperlink_cond, &search_btn_cond);
+        if probe != UiaTreeProbe::NotReady {
+            return probe;
+        }
+        if started.elapsed() >= max_wait {
+            return UiaTreeProbe::NotReady;
+        }
+        thread::sleep(Duration::from_millis(COLD_START_POLL_INTERVAL_MS));
+    }
+}
+
 fn try_invoke_sidebar_fast(
     automation: &IUIAutomation,
     windows: &[WindowCandidate],
@@ -1443,9 +1542,13 @@ fn try_invoke_sidebar_fast(
     target_hint: Option<&str>,
     started: Instant,
     cancel_check: &dyn Fn() -> bool,
-) -> (Option<JumpOutcome>, Vec<SidebarAnchor>) {
+) -> Tier1ScanResult {
     if target_id.is_none() && target_hint.is_none() {
-        return (None, Vec::new());
+        return Tier1ScanResult {
+            outcome: None,
+            anchors: Vec::new(),
+            total_hyperlinks_seen: 0,
+        };
     }
 
     let Some(hyperlink_cond) = (unsafe {
@@ -1456,20 +1559,33 @@ fn try_invoke_sidebar_fast(
             )
             .ok()
     }) else {
-        return (None, Vec::new());
+        return Tier1ScanResult {
+            outcome: None,
+            anchors: Vec::new(),
+            total_hyperlinks_seen: 0,
+        };
     };
     // Always cache ValuePattern so we can both match `/c/<id>` and harvest `/?project=` anchors.
     let Some(cache_req) = create_hyperlink_cache_request(automation, target_hint.is_some(), true)
     else {
-        return (None, Vec::new());
+        return Tier1ScanResult {
+            outcome: None,
+            anchors: Vec::new(),
+            total_hyperlinks_seen: 0,
+        };
     };
 
     let mut title_fallback: Option<(HWND, IUIAutomationInvokePattern)> = None;
     let mut anchors: Vec<SidebarAnchor> = Vec::new();
+    let mut total_hyperlinks_seen: usize = 0;
 
     for cand in windows {
         if cancel_check() {
-            return (None, anchors);
+            return Tier1ScanResult {
+                outcome: None,
+                anchors,
+                total_hyperlinks_seen,
+            };
         }
         let Ok(root) = (unsafe { automation.ElementFromHandle(cand.hwnd) }) else {
             continue;
@@ -1481,6 +1597,7 @@ fn try_invoke_sidebar_fast(
         };
 
         let len = unsafe { nodes.Length() }.unwrap_or(0);
+        total_hyperlinks_seen += len.max(0) as usize;
         for idx in 0..len {
             let Ok(el) = (unsafe { nodes.GetElement(idx) }) else {
                 continue;
@@ -1513,13 +1630,14 @@ fn try_invoke_sidebar_fast(
             if let (Some(conv_id), Some(url)) = (target_id, href.as_deref()) {
                 if href_matches_conversation_id(url, conv_id) {
                     if invoke_element(cand.hwnd, &el) {
-                        return (
-                            Some(JumpOutcome::Tier1SidebarId {
+                        return Tier1ScanResult {
+                            outcome: Some(JumpOutcome::Tier1SidebarId {
                                 hwnd: cand.hwnd.0 as isize,
                                 elapsed_ms: started.elapsed().as_millis(),
                             }),
                             anchors,
-                        );
+                            total_hyperlinks_seen,
+                        };
                     }
                     continue;
                 }
@@ -1549,25 +1667,27 @@ fn try_invoke_sidebar_fast(
             ) {
                 SidebarMatch::Id => {
                     if invoke_element(cand.hwnd, &el) {
-                        return (
-                            Some(JumpOutcome::Tier1SidebarId {
+                        return Tier1ScanResult {
+                            outcome: Some(JumpOutcome::Tier1SidebarId {
                                 hwnd: cand.hwnd.0 as isize,
                                 elapsed_ms: started.elapsed().as_millis(),
                             }),
                             anchors,
-                        );
+                            total_hyperlinks_seen,
+                        };
                     }
                 }
                 SidebarMatch::Title => {
                     if target_id.is_none() {
                         if invoke_element(cand.hwnd, &el) {
-                            return (
-                                Some(JumpOutcome::Tier1SidebarTitle {
+                            return Tier1ScanResult {
+                                outcome: Some(JumpOutcome::Tier1SidebarTitle {
                                     hwnd: cand.hwnd.0 as isize,
                                     elapsed_ms: started.elapsed().as_millis(),
                                 }),
                                 anchors,
-                            );
+                                total_hyperlinks_seen,
+                            };
                         }
                     } else if title_fallback.is_none() {
                         if let Ok(inv) = unsafe {
@@ -1587,17 +1707,22 @@ fn try_invoke_sidebar_fast(
     if let Some((hwnd, invoke_pat)) = title_fallback {
         let _ = bring_window_to_foreground(hwnd);
         if unsafe { invoke_pat.Invoke().is_ok() } {
-            return (
-                Some(JumpOutcome::Tier1SidebarTitle {
+            return Tier1ScanResult {
+                outcome: Some(JumpOutcome::Tier1SidebarTitle {
                     hwnd: hwnd.0 as isize,
                     elapsed_ms: started.elapsed().as_millis(),
                 }),
                 anchors,
-            );
+                total_hyperlinks_seen,
+            };
         }
     }
 
-    (None, anchors)
+    Tier1ScanResult {
+        outcome: None,
+        anchors,
+        total_hyperlinks_seen,
+    }
 }
 
 /// Tier-2 keyboardless UIAutomation fallback via the top-bar "搜索对话" / "Search Conversations"
@@ -1607,7 +1732,7 @@ fn try_invoke_sidebar_fast(
 /// 2. Locates the newly focused dialog & search input (`ValuePattern` + `TextPattern`), safely
 ///    excluding pre-existing dialogs and previously focused WebView/chat inputs.
 /// 3. Writes the query via `IUIAutomationValuePattern::SetValue` (zero keyboard simulation).
-/// 4. Polls result items every 25ms (up to `enter_delay_ms.clamp(300, 3000)`) with cached names
+/// 4. Polls result items every 25ms (up to `search_timeout_ms.clamp(300, 3000)`) with cached names
 ///    and invokes the matched conversation immediately; never blindly clicks an unmatched item.
 #[allow(clippy::too_many_arguments)]
 fn try_invoke_via_search_palette(
@@ -1616,7 +1741,7 @@ fn try_invoke_via_search_palette(
     target_id: Option<&str>,
     target_hint: Option<&str>,
     query: &str,
-    enter_delay_ms: u64,
+    search_timeout_ms: u64,
     started: Instant,
     cancel_check: &dyn Fn() -> bool,
     trace: &mut JumpTrace,
@@ -1729,7 +1854,7 @@ fn try_invoke_via_search_palette(
 
     let walker = unsafe { automation.RawViewWalker() }.ok()?;
     let norm_hint = target_hint.map(normalize_title_for_match);
-    let max_timeout = Duration::from_millis(enter_delay_ms.clamp(300, 3000));
+    let max_timeout = Duration::from_millis(search_timeout_ms.clamp(300, 3000));
     let poll_started = Instant::now();
     let mut empty_since: Option<Instant> = None;
 
@@ -1830,19 +1955,19 @@ fn try_invoke_via_search_palette(
 /// Executes the full two-tier keyboardless UIAutomation jump synchronously:
 /// - Tier 1: Direct sidebar hyperlink invoke by `/c/<conversation_id>` (exact) or title fallback.
 /// - Tier 2: Top-bar "搜索对话" / "Search Conversations" command palette + `ValuePattern::SetValue`
-///   + 25ms result polling (bounded by `enter_delay_ms.clamp(300, 3000)`).
+///   + 25ms result polling (bounded by `search_timeout_ms.clamp(300, 3000)`).
 /// - Fallback: Focuses the best Antigravity window without blindly clicking unrelated items.
 pub fn execute_jump_sync(
     target: &JumpTarget,
-    enter_delay_ms: u64,
+    search_timeout_ms: u64,
     cancel_check: &dyn Fn() -> bool,
 ) -> JumpOutcome {
-    execute_jump_sync_with_report(target, enter_delay_ms, cancel_check).outcome
+    execute_jump_sync_with_report(target, search_timeout_ms, cancel_check).outcome
 }
 
 pub fn execute_jump_sync_with_report(
     target: &JumpTarget,
-    enter_delay_ms: u64,
+    search_timeout_ms: u64,
     cancel_check: &dyn Fn() -> bool,
 ) -> JumpReport {
     let mut trace = JumpTrace::default();
@@ -1893,7 +2018,7 @@ pub fn execute_jump_sync_with_report(
         best_hwnd,
         target_id,
         target_hint,
-        enter_delay_ms,
+        search_timeout_ms,
         cancel_check,
         &mut trace,
     );
@@ -1905,7 +2030,7 @@ fn execute_jump_with_com(
     best_hwnd: HWND,
     target_id: Option<&str>,
     target_hint: Option<&str>,
-    enter_delay_ms: u64,
+    search_timeout_ms: u64,
     cancel_check: &dyn Fn() -> bool,
     trace: &mut JumpTrace,
 ) -> JumpOutcome {
@@ -1921,7 +2046,7 @@ fn execute_jump_with_com(
     };
 
     let t1 = Instant::now();
-    let (tier1_outcome, sidebar_anchors) = try_invoke_sidebar_fast(
+    let mut tier1 = try_invoke_sidebar_fast(
         &automation,
         windows,
         target_id,
@@ -1930,8 +2055,38 @@ fn execute_jump_with_com(
         cancel_check,
     );
     trace.tier1_ms = t1.elapsed().as_millis();
-    if let Some(outcome) = tier1_outcome {
+    if let Some(outcome) = tier1.outcome {
         return outcome;
+    }
+
+    if cancel_check() {
+        return JumpOutcome::FocusedOnly {
+            hwnd: best_hwnd.0 as isize,
+        };
+    }
+
+    // Chromium/Electron lazily builds its accessibility tree on the first UIA query,
+    // which can return 0 hyperlinks on a freshly launched Antigravity window.
+    if tier1.total_hyperlinks_seen == 0 {
+        let t_warm = Instant::now();
+        let probe = wait_for_uia_tree_ready(&automation, windows, best_hwnd, cancel_check);
+        trace.cold_start_wait_ms = t_warm.elapsed().as_millis();
+        if !cancel_check() && should_retry_tier1_after_probe(probe) {
+            trace.cold_start_retried = true;
+            let t1_retry = Instant::now();
+            tier1 = try_invoke_sidebar_fast(
+                &automation,
+                windows,
+                target_id,
+                target_hint,
+                started,
+                cancel_check,
+            );
+            trace.tier1_ms += t1_retry.elapsed().as_millis();
+            if let Some(outcome) = tier1.outcome {
+                return outcome;
+            }
+        }
     }
 
     if cancel_check() {
@@ -1946,7 +2101,7 @@ fn execute_jump_with_com(
     let t15 = Instant::now();
     if let Some(outcome) = try_invoke_via_collapsed_sidebar_groups(
         &automation,
-        &sidebar_anchors,
+        &tier1.anchors,
         best_hwnd,
         target_id,
         target_hint,
@@ -1972,7 +2127,7 @@ fn execute_jump_with_com(
             target_id,
             target_hint,
             &query,
-            enter_delay_ms,
+            search_timeout_ms,
             started,
             cancel_check,
             trace,
@@ -2327,5 +2482,14 @@ mod tests {
         assert!(!is_project_anchor_href(
             "http://127.0.0.1:54321/c/11111111-2222-3333-4444-555555555555"
         ));
+    }
+
+    #[test]
+    fn cold_start_probe_only_retries_tier1_when_hyperlinks_appear() {
+        assert!(should_retry_tier1_after_probe(UiaTreeProbe::HasHyperlinks));
+        assert!(!should_retry_tier1_after_probe(
+            UiaTreeProbe::HasSearchButtonOnly
+        ));
+        assert!(!should_retry_tier1_after_probe(UiaTreeProbe::NotReady));
     }
 }

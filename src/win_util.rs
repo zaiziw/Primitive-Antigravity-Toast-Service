@@ -587,7 +587,7 @@ pub fn jump_to_antigravity_conversation(
     conversation_id: Option<&str>,
     conversation_hint: Option<&str>,
     auto_jump: bool,
-    enter_delay_ms: u64,
+    search_timeout_ms: u64,
 ) -> bool {
     if list_antigravity_windows().is_empty() {
         return false;
@@ -606,7 +606,7 @@ pub fn jump_to_antigravity_conversation(
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned),
     };
-    let max_timeout_ms = enter_delay_ms.clamp(300, 3000);
+    let max_timeout_ms = search_timeout_ms.clamp(300, 3000);
     let seq = JUMP_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
 
     thread::spawn(move || {

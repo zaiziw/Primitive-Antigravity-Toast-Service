@@ -185,7 +185,7 @@ fn run_jump_test(args: &[String]) -> i32 {
     let cfg = load_config();
     let max_timeout_ms = parsed
         .timeout_ms
-        .unwrap_or(cfg.jump_enter_delay_ms)
+        .unwrap_or(cfg.jump_search_timeout_ms)
         .clamp(300, 3000);
 
     let target = if parsed.id.is_some() || parsed.hint.is_some() {
@@ -243,7 +243,9 @@ fn run_jump_test(args: &[String]) -> i32 {
     let report = uia_jump::execute_jump_sync_with_report(&target, max_timeout_ms, &|| false);
     println!("Jump outcome: {}", report.outcome);
     println!(
-        "Jump trace: tier1={}ms | tier15={}ms ({} groups) | tier2_discover={}ms | tier2_open={}ms (reused={}, via_focus={}) | tier2_poll={}ms ({} iters)",
+        "Jump trace: cold_start={}ms (retried={}) | tier1={}ms | tier15={}ms ({} groups) | tier2_discover={}ms | tier2_open={}ms (reused={}, via_focus={}) | tier2_poll={}ms ({} iters)",
+        report.trace.cold_start_wait_ms,
+        report.trace.cold_start_retried,
         report.trace.tier1_ms,
         report.trace.tier15_ms,
         report.trace.tier15_groups_checked,

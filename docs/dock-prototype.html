@@ -2764,7 +2764,7 @@
 
           <div class="jump-banner" id="jump-banner" role="status" aria-live="polite">
             <span class="jump-banner-tag">ANTIGRAVITY FOCUS</span>
-            <span class="jump-banner-text" id="jump-banner-text">Ctrl+K → --</span>
+            <span class="jump-banner-text" id="jump-banner-text">DIRECT → --</span>
           </div>
 
           <!-- SINGLE CONTINUOUS MORPHING SHELL -->
@@ -2827,20 +2827,20 @@
                   </div>
                 </div>
 
-                <div class="peek-body" id="peek-body" title="点击跳转对话 (Ctrl+K) 并标为已读">
+                <div class="peek-body" id="peek-body" title="点击直达对应对话并标为已读">
                   <div class="peek-body-content">
                     <div class="peek-title" id="peek-title">--</div>
                     <div class="peek-text" id="peek-text">--</div>
                     <div class="mini-reticles"><i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i></div>
                   </div>
-                  <span class="peek-jump-hint">↵ Ctrl+K</span>
+                  <span class="peek-jump-hint">↵ 直达</span>
                   <div class="sheen-layer" id="peek-sheen"></div>
                 </div>
 
                 <div class="peek-actions">
                   <button class="peek-action-btn" id="peek-read-btn">✓ 已读</button>
                   <button class="peek-action-btn expand" id="peek-expand-btn">展开全部 (5) ▸</button>
-                  <div class="jump-ribbon" id="peek-ribbon">↵ CTRL+K // 正在跳转</div>
+                  <div class="jump-ribbon" id="peek-ribbon">↵ DIRECT // 正在跳转</div>
                 </div>
                 <div class="peek-progress-track">
                   <div class="peek-progress-fill" id="peek-progress-fill"></div>
@@ -2880,7 +2880,7 @@
                 </div>
 
                 <div class="exp-toolbar">
-                  <button class="ak-btn-chamfer is-on" id="btn-auto-jump" title="点击卡片时自动发送 Ctrl+K 跳转对话">
+                  <button class="ak-btn-chamfer is-on" id="btn-auto-jump" title="点击卡片时自动直达对应对话">
                     <span class="ak-btn-chamfer-inner"><span>自动跳转</span></span>
                   </button>
                   <button class="ak-btn-chamfer is-on" id="btn-peek-autohide" title="开启：Peek 横幅倒计时自动收回贴边；关闭：Peek 横幅常驻显示 PIN">
@@ -3788,7 +3788,7 @@
             <div class="card-foot">
               <span class="card-log-ticks">${ticksLabel}</span>
               <button class="card-read-btn">${toggleLabel}</button>
-              <div class="jump-ribbon ${ribbonTone}">↵ CTRL+K // 正在跳转</div>
+              <div class="jump-ribbon ${ribbonTone}">↵ DIRECT // 正在跳转</div>
             </div>
             <div class="sheen-layer"></div>
             <div class="card-hover-bar"></div>
@@ -4033,7 +4033,7 @@
   function showJumpDesktopFeedback(item) {
     window.clearTimeout(state.jumpBannerTimer);
     el.jumpBannerText.textContent = state.autoJump
-      ? `Ctrl+K → ${item.title}`
+      ? `DIRECT → ${item.title}`
       : `已标为已读（自动跳转已关闭）· ${item.title}`;
     el.jumpBanner.classList.add('visible');
     state.jumpBannerTimer = window.setTimeout(() => {
@@ -4051,7 +4051,7 @@
     state.peekHoverHold = true;
     renderPeekTimer('LOCK');
 
-    el.peekRibbon.textContent = '↵ CTRL+K // 正在跳转';
+    el.peekRibbon.textContent = '↵ DIRECT // 正在跳转';
     el.peekRibbon.classList.remove('tone-muted');
     el.peekRibbon.classList.toggle('tone-info', item.kind !== 'approval');
     el.peekRibbon.classList.add('is-visible');
@@ -4446,7 +4446,7 @@
     e.stopPropagation();
     state.autoJump = !state.autoJump;
     el.btnAutoJump.classList.toggle('is-on', state.autoJump);
-    logAction(`Ctrl+K 自动跳转: ${state.autoJump ? '开启' : '关闭'}`);
+    logAction(`自动直达对话: ${state.autoJump ? '开启' : '关闭'}`);
   });
 
   el.btnPeekAutoHide.addEventListener('click', (e) => {

@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-Edition%202021-DEA584?style=flat-square&logo=rust)
 ![UI](https://img.shields.io/badge/UI-Win32%20%2B%20Direct2D%20%2B%20DirectWrite-0098DC?style=flat-square)
-![Binary](https://img.shields.io/badge/Binary-~1.5%20MB-242A31?style=flat-square)
+![Binary](https://img.shields.io/badge/Binary-~1.8%20MB-242A31?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 
 参考《明日方舟》战术工业风 UI 设计的常驻通知侧边栏。<br/>
@@ -38,7 +38,7 @@ Windows 原生 Toast 通知有个很头疼的问题：**弹完几秒就自动消
 ### 1. 明日方舟风格 UI 与原生轻量渲染
 - 参考《明日方舟》与 [AK/UI](https://ak-ui.yyj.moe/) 浅色战术纸风格，采用 **切角卡片、黄黑警戒角标及语义配色**，直观区分「待审批」「已完成」与「已读」状态；顶栏计数舱随未读状态实时切换语义指示。
 - 支持 **一键收起为紧凑状态条**，有新未读通知到达时 **自动展开**。
-- 基于 **Win32 + Direct2D 原生渲染**，不依赖 Electron 或 WebView 运行时，Release 单文件约 **1.5 MB**。
+- 基于 **Win32 + Direct2D 原生渲染**，不依赖 Electron 或 WebView 运行时，Release 单文件约 **1.8 MB**。
 
 ### 2. 基于原生 UIAutomation 的无键盘极速对话直达
 - 全程 **零键盘模拟、零剪贴板占用、不受输入法干扰**，点击通知卡片即可自动置前 Antigravity 窗口并直达目标会话。
@@ -85,7 +85,7 @@ cargo build --release
 - **为什么需要把 `wpndatabase.db` 复制到临时目录再读取？**
   Windows 系统会持续以 WAL 模式写入通知库，直接打开容易遇到锁冲突。程序将通知库及相关 WAL/SHM 文件复制到临时目录后以只读模式查询，不影响系统通知服务。
 - **历史会话自动跳转超时未切入怎么办？**
-  侧边栏展开分组与折叠分组均直接按 `conversation_id` 触发，无需等待搜索框；仅当较早历史会话回退到二级搜索面板时，程序同目录（从源码构建时为项目根目录）下 `config.json` 中的 `jump_enter_delay_ms`（默认 `1200`，有效范围 `300~3000`）用作 **等待搜索结果出现的最大轮询超时毫秒数**（结果一出现即点击，不再固定盲等）。若历史会话较多导致检索较慢，可适当调大该值（例如 `1800` 或 `2500`）。
+  侧边栏展开分组与折叠分组均直接按 `conversation_id` 触发，无需等待搜索框；仅当较早历史会话回退到二级搜索面板时，程序同目录（从源码构建时为项目根目录）下 `config.json` 中的 `jump_search_timeout_ms`（兼容旧版 `jump_enter_delay_ms`，默认 `1200`，有效范围 `300~3000`）用作 **等待搜索结果出现的最大轮询超时毫秒数**（结果一出现即点击，不再固定盲等）。若历史会话较多导致检索较慢，可适当调大该值（例如 `1800` 或 `2500`）。
 - **其他应用的通知为什么不显示？**
   本项目专注于 Antigravity 的 Windows 原生 Toast 通知，会过滤其他应用及无有效正文载荷的压缩记录。
 

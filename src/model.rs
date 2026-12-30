@@ -137,8 +137,11 @@ pub struct AppConfig {
     pub topmost: bool,
     #[serde(default = "default_true")]
     pub auto_jump_conversation: bool,
-    #[serde(default = "default_jump_enter_delay_ms")]
-    pub jump_enter_delay_ms: u64,
+    #[serde(
+        default = "default_jump_search_timeout_ms",
+        alias = "jump_enter_delay_ms"
+    )]
+    pub jump_search_timeout_ms: u64,
     #[serde(default)]
     pub dock_edge: DockEdge,
     #[serde(default = "default_true")]
@@ -153,7 +156,7 @@ fn default_true() -> bool {
     true
 }
 
-fn default_jump_enter_delay_ms() -> u64 {
+fn default_jump_search_timeout_ms() -> u64 {
     1200
 }
 
@@ -170,7 +173,7 @@ impl Default for AppConfig {
             height: None,
             topmost: true,
             auto_jump_conversation: true,
-            jump_enter_delay_ms: default_jump_enter_delay_ms(),
+            jump_search_timeout_ms: default_jump_search_timeout_ms(),
             dock_edge: DockEdge::default(),
             peek_auto_hide: true,
             top_dwell_ms: default_top_dwell_ms(),
@@ -937,9 +940,13 @@ mod tests {
             "height": 281,
             "topmost": true,
             "auto_jump_conversation": true,
-            "jump_enter_delay_ms": 1200
+            "jump_enter_delay_ms": 1800
         }"#;
         let cfg: AppConfig = serde_json::from_str(legacy).expect("parse legacy config");
+        assert_eq!(cfg.jump_search_timeout_ms, 1800);
+        let serialized = serde_json::to_string(&AppConfig::default()).unwrap();
+        assert!(serialized.contains("\"jump_search_timeout_ms\""));
+        assert!(!serialized.contains("jump_enter_delay_ms"));
         assert_eq!(cfg.dock_edge, DockEdge::Right);
         assert!(cfg.peek_auto_hide);
         assert_eq!(cfg.top_dwell_ms, 320);

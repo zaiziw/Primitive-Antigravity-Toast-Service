@@ -2482,7 +2482,7 @@ impl AppState {
             resolved_id.as_deref(),
             resolved_hint.as_deref(),
             self.config.auto_jump_conversation,
-            self.config.jump_enter_delay_ms,
+            self.config.jump_search_timeout_ms,
         );
     }
 
