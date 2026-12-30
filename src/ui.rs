@@ -1,15 +1,19 @@
 use crate::anim::{
     border_dip, canonical_origin, compute_shutter_sweep, dims_for_edge, inner_body_insets,
-    inner_chamfer, lerp, lerp_rgb, outer_chamfer_for_state, shadow_offset_for_state, FloatAnim,
-    ShellTone, ShutterSweep, ViewState, EASE_EMPH, EASE_OP, EASE_STANDARD,
+    inner_chamfer, lerp, lerp_rgb, outer_chamfer_for_state, outer_chamfer_offset,
+    sample_outline_pulse, shadow_offset_for_state, FloatAnim, OutlinePulseProfile,
+    OutlinePulseSample, ShellTone, ShutterSweep, ViewState, EASE_EMPH, EASE_OP, EASE_STANDARD,
+    PEEK_PULSE_PROFILE, STANDBY_PULSE_PROFILE,
 };
+use crate::drag::{DragCommit, DragController, DragPhase};
 use crate::model::{
-    format_relative_time, save_config, save_history, AppConfig, DockEdge, NotifItem, NotifKind,
+    format_relative_time, save_config, save_history, AppConfig, DockEdge, DragStyle, NotifItem,
+    NotifKind,
 };
 use crate::win_util::{
     compute_docked_shell_rect, compute_effective_dpi_for_monitor, compute_layered_window_rect,
-    copy_to_clipboard, create_tray_icon, jump_to_antigravity_conversation,
-    system_animations_enabled, target_dock_monitor, FxSide,
+    copy_to_clipboard, create_tray_icon, jump_to_antigravity_conversation, resolve_dock_monitor,
+    system_animations_enabled, FxSide, MonitorInfoData,
 };
 use crate::wpn::{SharedState, WM_APP_NOTIFS_UPDATED};
 use chrono::Utc;
@@ -24,8 +28,9 @@ use windows::core::{w, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Layer, ID2D1PathGeometry,
@@ -61,7 +66,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -71,14 +77,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
     PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow,
-    GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
+    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, ULW_ALPHA, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WINDOW_CLASS_NAME: PCWSTR = w!("AgyNotifBarWindow");
@@ -106,6 +113,9 @@ const CMD_MARK_ALL_READ: usize = 1012;
 const CMD_REFRESH_NOW: usize = 1013;
 const CMD_CLEAR_ALL: usize = 1014;
 const CMD_QUIT: usize = 1015;
+const CMD_DRAG_STYLE_MORPH: usize = 1016;
+const CMD_DRAG_STYLE_PLATEN: usize = 1017;
+const CMD_DRAG_STYLE_BEACON: usize = 1018;
 
 // Exact prototype constants (DIPs)
 const EXP_HEADER_H: f32 = 48.0;
@@ -119,36 +129,39 @@ const PEEK_PROGRESS_H: f32 = 4.0;
 const PEEK_DURATION_MS: f32 = 6000.0;
 const SILENT_RETURN_GRACE_MS: f32 = 380.0;
 const LAYERED_MARGIN_DIP: f32 = 48.0;
+const PEEK_PULSE_MARGIN_DIP: f32 = 24.0;
+const STANDBY_PULSE_MARGIN_DIP: f32 = 18.0;
 
 // AK/UI Light-Paper Palette
-const COL_CANVAS: u32 = 0xE9EBE7;
-const COL_PAPER: u32 = 0xF3F4EF;
-const COL_PAPER_BRIGHT: u32 = 0xF6F7F3;
-const COL_PAPER_CAUTION: u32 = 0xFFF9DC;
+pub(crate) const COL_CANVAS: u32 = 0xE9EBE7;
+pub(crate) const COL_PAPER: u32 = 0xF3F4EF;
+pub(crate) const COL_PAPER_BRIGHT: u32 = 0xF6F7F3;
+pub(crate) const COL_PAPER_CAUTION: u32 = 0xFFF9DC;
 const COL_PAPER_CAUTION_META: u32 = 0xFFF5C2;
-const COL_RECESSED: u32 = 0xE1E4DF;
+pub(crate) const COL_RECESSED: u32 = 0xE1E4DF;
 const COL_FOOTER_BG: u32 = 0xDADED8;
 const COL_READ_BG: u32 = 0xE2E5E0;
 const COL_READ_TEXT: u32 = 0x61696F;
-const COL_GRAPHITE: u32 = 0x1D2126;
-const COL_INK: u32 = 0x111315;
-const COL_OUTLINE: u32 = 0x262C33;
-const COL_HAIRLINE: u32 = 0xAEB4AF;
+pub(crate) const COL_GRAPHITE: u32 = 0x1D2126;
+pub(crate) const COL_INK: u32 = 0x111315;
+pub(crate) const COL_OUTLINE: u32 = 0x262C33;
+pub(crate) const COL_HAIRLINE: u32 = 0xAEB4AF;
 const COL_HAIRLINE_SOFT: u32 = 0xC3C8C3;
-const COL_TEXT: u32 = 0x171A1D;
+pub(crate) const COL_TEXT: u32 = 0x171A1D;
 const COL_BODY: u32 = 0x41494E;
-const COL_META: u32 = 0x525B61;
-const COL_YELLOW: u32 = 0xFFD802;
+pub(crate) const COL_META: u32 = 0x525B61;
+pub(crate) const COL_YELLOW: u32 = 0xFFD802;
 const COL_YELLOW_BORDER: u32 = 0xB89000;
-const COL_YELLOW_TEXT: u32 = 0x7A6300;
-const COL_BLUE: u32 = 0x0098DC;
-const COL_BLUE_PAPER: u32 = 0x0073A1;
+pub(crate) const COL_YELLOW_TEXT: u32 = 0x7A6300;
+pub(crate) const COL_BLUE: u32 = 0x0098DC;
+pub(crate) const COL_BLUE_PAPER: u32 = 0x0073A1;
 const COL_BLUE_BRIGHT: u32 = 0x22BBFF;
+pub(crate) const COL_ORANGE: u32 = 0xF6540E;
 const COL_GREEN: u32 = 0x3DB870;
-const COL_GRAY: u32 = 0x8C949A;
+pub(crate) const COL_GRAY: u32 = 0x8C949A;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChamferCorner {
+pub(crate) enum ChamferCorner {
     TopLeft,
     TopRight,
     BottomLeft,
@@ -179,27 +192,27 @@ enum HitTarget {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RectF {
-    l: f32,
-    t: f32,
-    r: f32,
-    b: f32,
+pub(crate) struct RectF {
+    pub(crate) l: f32,
+    pub(crate) t: f32,
+    pub(crate) r: f32,
+    pub(crate) b: f32,
 }
 
 impl RectF {
-    fn new(l: f32, t: f32, r: f32, b: f32) -> Self {
+    pub(crate) fn new(l: f32, t: f32, r: f32, b: f32) -> Self {
         Self { l, t, r, b }
     }
-    fn w(&self) -> f32 {
+    pub(crate) fn w(&self) -> f32 {
         (self.r - self.l).max(0.0)
     }
-    fn h(&self) -> f32 {
+    pub(crate) fn h(&self) -> f32 {
         (self.b - self.t).max(0.0)
     }
     fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.l && x <= self.r && y >= self.t && y <= self.b
     }
-    fn inset(&self, dx: f32, dy: f32) -> Self {
+    pub(crate) fn inset(&self, dx: f32, dy: f32) -> Self {
         Self {
             l: self.l + dx,
             t: self.t + dy,
@@ -207,7 +220,7 @@ impl RectF {
             b: (self.b - dy).max(self.t + dy),
         }
     }
-    fn offset(&self, dx: f32, dy: f32) -> Self {
+    pub(crate) fn offset(&self, dx: f32, dy: f32) -> Self {
         Self {
             l: self.l + dx,
             t: self.t + dy,
@@ -215,7 +228,7 @@ impl RectF {
             b: self.b + dy,
         }
     }
-    fn to_d2d(&self) -> D2D_RECT_F {
+    pub(crate) fn to_d2d(&self) -> D2D_RECT_F {
         D2D_RECT_F {
             left: self.l,
             top: self.t,
@@ -255,6 +268,7 @@ enum DismissPhase {
 #[derive(Debug, Clone)]
 struct CardAnimState {
     hover_t: f32,
+    toggle_read_hover_t: f32,
     read_t: f32,
     sheen_start: Option<Instant>,
     stagger_start: Option<Instant>,
@@ -269,6 +283,7 @@ impl CardAnimState {
     fn new(read: bool) -> Self {
         Self {
             hover_t: 0.0,
+            toggle_read_hover_t: 0.0,
             read_t: if read { 1.0 } else { 0.0 },
             sheen_start: None,
             stagger_start: None,
@@ -330,6 +345,7 @@ enum PendingActionKind {
         key: String,
     },
     FinalizeClearAll,
+    PostDropRetractToSilent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,8 +355,8 @@ enum PeekDisappearMode {
     Timeout,
 }
 
-struct LayeredSurface {
-    mem_dc: HDC,
+pub(crate) struct LayeredSurface {
+    pub(crate) mem_dc: HDC,
     hbm: HBITMAP,
     old_hbm: HGDIOBJ,
     cap_w: i32,
@@ -348,7 +364,7 @@ struct LayeredSurface {
 }
 
 impl LayeredSurface {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mem_dc = unsafe { CreateCompatibleDC(HDC::default()) };
         Self {
             mem_dc,
@@ -359,7 +375,7 @@ impl LayeredSurface {
         }
     }
 
-    fn ensure_size(&mut self, w_px: i32, h_px: i32) -> bool {
+    pub(crate) fn ensure_size(&mut self, w_px: i32, h_px: i32) -> bool {
         let w = w_px.max(1);
         let h = h_px.max(1);
         // Non-shrinking top-down DIB: reuse existing buffer with zero reallocation during morphs.
@@ -428,10 +444,17 @@ struct RibbonState {
     start: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReticleKind {
+    Expand,
+    JumpLock,
+    DropPulse,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ReticleAnim {
     start: Instant,
-    is_jump_lock: bool,
+    kind: ReticleKind,
 }
 
 struct CachedCardLayout {
@@ -448,10 +471,14 @@ struct AppState {
     hwnd: HWND,
     eff_dpi: f32,
     monitor_work: RECT,
-    prefer_secondary: bool,
+    current_monitor: MonitorInfoData,
     fx_side: FxSide,
     reduced_motion: bool,
     config: AppConfig,
+    drag: DragController,
+    drag_settle_anim: Option<FloatAnim>,
+    suppress_next_rbutton_up: bool,
+    in_render: bool,
     shared: Arc<Mutex<SharedState>>,
     cached_items: Vec<NotifItem>,
     card_layout_cache: HashMap<String, CachedCardLayout>,
@@ -509,6 +536,8 @@ struct AppState {
     peek_locked_label: Option<&'static str>,
     peek_ribbon: Option<RibbonState>,
     peek_body_retract_start: Option<Instant>,
+    outline_pulse_start: Option<Instant>,
+    outline_pulse_tone: Option<ShellTone>,
     peek_cached_height_dip: f32,
     known_visible_keys: HashSet<String>,
 
@@ -559,6 +588,8 @@ struct AppState {
     peek_body_sheen: Option<Instant>,
     peek_close_hover_t: f32,
     peek_close_sheen: Option<Instant>,
+    peek_read_hover_t: f32,
+    peek_expand_hover_t: f32,
     standby_hover_t: f32,
     standby_sheen: Option<Instant>,
     silent_hover_t: f32,
@@ -581,7 +612,7 @@ struct AppState {
     card_hits: Vec<CardHit>,
 }
 
-fn color_hex(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
+pub(crate) fn color_hex(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((rgb >> 16) & 0xFF) as f32 / 255.0,
         g: ((rgb >> 8) & 0xFF) as f32 / 255.0,
@@ -610,7 +641,7 @@ fn pick_command_font_family(dw: &IDWriteFactory) -> PCWSTR {
     w!("Microsoft YaHei UI")
 }
 
-fn make_text_format(
+pub(crate) fn make_text_format(
     dw: &IDWriteFactory,
     family: PCWSTR,
     size: f32,
@@ -649,7 +680,7 @@ fn make_text_format(
     }
 }
 
-fn create_single_chamfer_geo(
+pub(crate) fn create_single_chamfer_geo(
     factory: &ID2D1Factory,
     rect: RectF,
     corner: ChamferCorner,
@@ -753,7 +784,7 @@ fn create_single_chamfer_geo(
     }
 }
 
-fn create_polygon_geo(factory: &ID2D1Factory, pts: &[D2D_POINT_2F]) -> Option<ID2D1PathGeometry> {
+pub(crate) fn create_polygon_geo(factory: &ID2D1Factory, pts: &[D2D_POINT_2F]) -> Option<ID2D1PathGeometry> {
     if pts.len() < 3 {
         return None;
     }
@@ -768,8 +799,73 @@ fn create_polygon_geo(factory: &ID2D1Factory, pts: &[D2D_POINT_2F]) -> Option<ID
     }
 }
 
+/// Open 3-sided chamfered outline pinned flush to the docked screen edge.
+fn create_open_chamfer_outline_geo(
+    factory: &ID2D1Factory,
+    shell_rect: RectF,
+    edge: DockEdge,
+    base_cut: f32,
+    outset: f32,
+) -> Option<ID2D1PathGeometry> {
+    let d = outset.max(0.0);
+    let (l, t, r, b) = match edge {
+        DockEdge::Right => (shell_rect.l - d, shell_rect.t - d, shell_rect.r, shell_rect.b + d),
+        DockEdge::Left => (shell_rect.l, shell_rect.t - d, shell_rect.r + d, shell_rect.b + d),
+        DockEdge::Top => (shell_rect.l - d, shell_rect.t, shell_rect.r + d, shell_rect.b + d),
+        DockEdge::Bottom => (shell_rect.l - d, shell_rect.t - d, shell_rect.r + d, shell_rect.b),
+    };
+    let w = r - l;
+    let h = b - t;
+    if w <= 0.1 || h <= 0.1 {
+        return None;
+    }
+    let c = outer_chamfer_offset(base_cut, d)
+        .min(w * 0.48)
+        .min(h * 0.48)
+        .max(0.0);
+    let pts: [D2D_POINT_2F; 5] = match edge {
+        DockEdge::Right => [
+            D2D_POINT_2F { x: r, y: t },
+            D2D_POINT_2F { x: l + c, y: t },
+            D2D_POINT_2F { x: l, y: t + c },
+            D2D_POINT_2F { x: l, y: b },
+            D2D_POINT_2F { x: r, y: b },
+        ],
+        DockEdge::Left => [
+            D2D_POINT_2F { x: l, y: t },
+            D2D_POINT_2F { x: r - c, y: t },
+            D2D_POINT_2F { x: r, y: t + c },
+            D2D_POINT_2F { x: r, y: b },
+            D2D_POINT_2F { x: l, y: b },
+        ],
+        DockEdge::Top => [
+            D2D_POINT_2F { x: l, y: t },
+            D2D_POINT_2F { x: l, y: b - c },
+            D2D_POINT_2F { x: l + c, y: b },
+            D2D_POINT_2F { x: r, y: b },
+            D2D_POINT_2F { x: r, y: t },
+        ],
+        DockEdge::Bottom => [
+            D2D_POINT_2F { x: l, y: b },
+            D2D_POINT_2F { x: l, y: t + c },
+            D2D_POINT_2F { x: l + c, y: t },
+            D2D_POINT_2F { x: r, y: t },
+            D2D_POINT_2F { x: r, y: b },
+        ],
+    };
+    unsafe {
+        let geo = factory.CreatePathGeometry().ok()?;
+        let sink = geo.Open().ok()?;
+        sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddLines(&pts[1..]);
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        let _ = sink.Close();
+        Some(geo)
+    }
+}
+
 /// Push a geometry-masked layer safely, immediately dropping the `ManuallyDrop` COM ref.
-unsafe fn push_geo_layer(
+pub(crate) unsafe fn push_geo_layer(
     rt: &ID2D1DCRenderTarget,
     layer: &ID2D1Layer,
     bounds: RectF,
@@ -790,7 +886,7 @@ unsafe fn push_geo_layer(
     ManuallyDrop::drop(&mut params.opacityBrush);
 }
 
-fn shell_chamfer_corner(edge: DockEdge) -> ChamferCorner {
+pub(crate) fn shell_chamfer_corner(edge: DockEdge) -> ChamferCorner {
     match edge {
         DockEdge::Right | DockEdge::Bottom => ChamferCorner::TopLeft,
         DockEdge::Left => ChamferCorner::TopRight,
@@ -798,7 +894,7 @@ fn shell_chamfer_corner(edge: DockEdge) -> ChamferCorner {
     }
 }
 
-fn draw_grid_bg(rt: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, rect: RectF, step: f32) {
+pub(crate) fn draw_grid_bg(rt: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, rect: RectF, step: f32) {
     unsafe {
         brush.SetColor(&color_hex(COL_INK, 0.068));
         let mut x = rect.l + step;
@@ -830,7 +926,7 @@ fn draw_grid_bg(rt: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, rect: Re
     }
 }
 
-fn draw_dashed_hline(
+pub(crate) fn draw_dashed_hline(
     rt: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
     l: f32,
@@ -893,15 +989,16 @@ fn draw_dashed_rect(
     }
 }
 
-/// Static crisp 4px/4px diagonal hazard stripes (no hover scroll/skew).
+/// Crisp 4px/4px diagonal hazard stripes with optional scroll offset (DIP).
 /// Single batched PathGeometry + axis-aligned clip (zero software ID2D1Layer).
-fn draw_hazard_stripes(
+pub(crate) fn draw_hazard_stripes_scrolled(
     factory: &ID2D1Factory,
     rt: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
     bounds: RectF,
     tone: ShellTone,
     mirrored_left: bool,
+    scroll_offset_dip: f32,
 ) {
     let (stripe_fg, stripe_bg) = match tone {
         ShellTone::Caution => (COL_YELLOW, COL_INK),
@@ -919,7 +1016,8 @@ fn draw_hazard_stripes(
                 let diag_span = bounds.w() + bounds.h();
                 let stripe_w = 4.0 * std::f32::consts::SQRT_2; // 4px perpendicular stripe width
                 let period = stripe_w * 2.0; // 4px fg + 4px bg = 8px perpendicular period
-                let mut s = -bounds.h() - period;
+                let phase = scroll_offset_dip.rem_euclid(period);
+                let mut s = -bounds.h() - period * 2.0 + phase;
                 while s < diag_span + period {
                     if mirrored_left {
                         sink.BeginFigure(
@@ -955,8 +1053,302 @@ fn draw_hazard_stripes(
     }
 }
 
+/// Static crisp 4px/4px diagonal hazard stripes (no hover scroll/skew).
+fn draw_hazard_stripes(
+    factory: &ID2D1Factory,
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    bounds: RectF,
+    tone: ShellTone,
+    mirrored_left: bool,
+) {
+    draw_hazard_stripes_scrolled(factory, rt, brush, bounds, tone, mirrored_left, 0.0);
+}
+
+#[derive(Clone)]
+pub(crate) struct StandbyOwnedFormats {
+    pub(crate) v_count: IDWriteTextFormat,
+    pub(crate) h_count: IDWriteTextFormat,
+    pub(crate) code: IDWriteTextFormat,
+    pub(crate) kicker: IDWriteTextFormat,
+    pub(crate) chevron: IDWriteTextFormat,
+    pub(crate) chevron_sm: IDWriteTextFormat,
+}
+
+pub(crate) struct StandbyTextFormats<'a> {
+    pub(crate) v_count: &'a IDWriteTextFormat,
+    pub(crate) h_count: &'a IDWriteTextFormat,
+    pub(crate) code: &'a IDWriteTextFormat,
+    pub(crate) kicker: &'a IDWriteTextFormat,
+    pub(crate) chevron: &'a IDWriteTextFormat,
+    pub(crate) chevron_sm: &'a IDWriteTextFormat,
+}
+
+impl StandbyOwnedFormats {
+    pub(crate) fn as_refs(&self) -> StandbyTextFormats<'_> {
+        StandbyTextFormats {
+            v_count: &self.v_count,
+            h_count: &self.h_count,
+            code: &self.code,
+            kicker: &self.kicker,
+            chevron: &self.chevron,
+            chevron_sm: &self.chevron_sm,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_standby_content(
+    factory: &ID2D1Factory,
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    fmts: &StandbyTextFormats<'_>,
+    rect: RectF,
+    edge: DockEdge,
+    unread: usize,
+    tone: ShellTone,
+    rail_thick: f32,
+    chev_shift: f32,
+    sheen_p: Option<f32>,
+) {
+    unsafe {
+        let bg = if tone == ShellTone::Caution {
+            COL_PAPER_CAUTION
+        } else {
+            COL_PAPER
+        };
+        brush.SetColor(&color_hex(bg, 1.0));
+        rt.FillRectangle(&rect.to_d2d(), brush);
+
+        let count_str = format!("{:02}", unread.min(99));
+        let count_rgb = if tone == ShellTone::Standby {
+            0xD9DFE4
+        } else {
+            tone.signal_rgb()
+        };
+
+        if edge.is_horizontal() {
+            // Horizontal standby (184x26)
+            let rail = if edge == DockEdge::Top {
+                RectF::new(rect.l, rect.b - rail_thick, rect.r, rect.b)
+            } else {
+                RectF::new(rect.l, rect.t, rect.r, rect.t + rail_thick)
+            };
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(&rail.to_d2d(), brush);
+
+            let bay_rect = RectF::new(rect.r - 62.0, rect.t, rect.r, rect.b);
+            let bay_pts = [
+                D2D_POINT_2F { x: bay_rect.l + 9.0, y: bay_rect.t },
+                D2D_POINT_2F { x: bay_rect.r, y: bay_rect.t },
+                D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b },
+                D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
+            ];
+            if let Some(bg_geo) = create_polygon_geo(factory, &bay_pts) {
+                brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
+                rt.FillGeometry(&bg_geo, brush, None);
+                if let Some(sp) = sheen_p {
+                    if let Ok(layer) = rt.CreateLayer(None) {
+                        push_geo_layer(rt, &layer, bay_rect, &bg_geo, 1.0);
+                        draw_sheen_105(rt, bay_rect, sp, 0.28);
+                        rt.PopLayer();
+                    }
+                }
+            }
+
+            // 10px static hazard strip on right edge
+            let hz_rect = RectF::new(rect.r - 10.0, rect.t, rect.r, rect.b);
+            draw_hazard_stripes(factory, rt, brush, hz_rect, tone, false);
+
+            // Count + chevron inside dark bay
+            let cw: Vec<u16> = count_str.encode_utf16().collect();
+            brush.SetColor(&color_hex(count_rgb, 1.0));
+            rt.DrawText(
+                &cw,
+                fmts.h_count,
+                &D2D_RECT_F {
+                    left: bay_rect.l + 9.0,
+                    top: bay_rect.t,
+                    right: bay_rect.r - 24.0,
+                    bottom: bay_rect.b,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            let dy = if edge == DockEdge::Top {
+                chev_shift * 1.0
+            } else {
+                -chev_shift * 1.0
+            };
+            let ch_w: Vec<u16> = edge.open_chevron().encode_utf16().collect();
+            brush.SetColor(&color_hex(COL_PAPER, 1.0));
+            rt.DrawText(
+                &ch_w,
+                fmts.chevron_sm,
+                &D2D_RECT_F {
+                    left: bay_rect.r - 24.0,
+                    top: bay_rect.t + dy,
+                    right: bay_rect.r - 11.0,
+                    bottom: bay_rect.b + dy,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            // Left label area
+            let main_t = if edge == DockEdge::Bottom {
+                rect.t + 3.0
+            } else {
+                rect.t
+            };
+            let main_b = if edge == DockEdge::Top {
+                rect.b - 3.0
+            } else {
+                rect.b
+            };
+            let dot_y = (main_t + main_b) * 0.5 - 3.0;
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: rect.l + 9.0,
+                    top: dot_y,
+                    right: rect.l + 15.0,
+                    bottom: dot_y + 6.0,
+                },
+                brush,
+            );
+            let label = match tone {
+                ShellTone::Caution => "CAUTION // 待审批",
+                ShellTone::Unread => "UNREAD // 新完成",
+                ShellTone::Standby => "STANDBY // 待机",
+            };
+            let lw: Vec<u16> = label.encode_utf16().collect();
+            brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
+            rt.DrawText(
+                &lw,
+                fmts.kicker,
+                &D2D_RECT_F {
+                    left: rect.l + 20.0,
+                    top: main_t,
+                    right: bay_rect.l - 2.0,
+                    bottom: main_b,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        } else {
+            // Vertical standby (30x118)
+            let is_left = edge == DockEdge::Left;
+            let rail = if is_left {
+                RectF::new(rect.r - rail_thick, rect.t, rect.r, rect.b)
+            } else {
+                RectF::new(rect.l, rect.t, rect.l + rail_thick, rect.b)
+            };
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(&rail.to_d2d(), brush);
+
+            // 14px hazard header
+            let hz_rect = RectF::new(rect.l, rect.t, rect.r, rect.t + 14.0);
+            draw_hazard_stripes(factory, rt, brush, hz_rect, tone, is_left);
+
+            // 46px beveled dark count bay
+            let bay_rect = RectF::new(rect.l, rect.t + 14.0, rect.r, rect.t + 60.0);
+            let bay_pts = [
+                D2D_POINT_2F { x: bay_rect.l, y: bay_rect.t },
+                D2D_POINT_2F { x: bay_rect.r, y: bay_rect.t },
+                D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b - 7.0 },
+                D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
+            ];
+            if let Some(bg_geo) = create_polygon_geo(factory, &bay_pts) {
+                brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
+                rt.FillGeometry(&bg_geo, brush, None);
+                if let Some(sp) = sheen_p {
+                    if let Ok(layer) = rt.CreateLayer(None) {
+                        push_geo_layer(rt, &layer, bay_rect, &bg_geo, 1.0);
+                        draw_sheen_105(rt, bay_rect, sp, 0.28);
+                        rt.PopLayer();
+                    }
+                }
+            }
+            let dot_x = (rect.l + rect.r) * 0.5 - 3.0;
+            brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: dot_x,
+                    top: bay_rect.t + 10.0,
+                    right: dot_x + 6.0,
+                    bottom: bay_rect.t + 16.0,
+                },
+                brush,
+            );
+            let cw: Vec<u16> = count_str.encode_utf16().collect();
+            brush.SetColor(&color_hex(count_rgb, 1.0));
+            rt.DrawText(
+                &cw,
+                fmts.v_count,
+                &D2D_RECT_F {
+                    left: bay_rect.l,
+                    top: bay_rect.t + 19.0,
+                    right: bay_rect.r,
+                    bottom: bay_rect.b - 5.0,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            // Bottom code + chevron
+            let pad_l = if is_left { 0.0 } else { 3.0 };
+            let pad_r = if is_left { 3.0 } else { 0.0 };
+            let code_v = match tone {
+                ShellTone::Caution => "CAU",
+                ShellTone::Unread => "NEW",
+                ShellTone::Standby => "RDY",
+            };
+            let cvw: Vec<u16> = code_v.encode_utf16().collect();
+            brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
+            rt.DrawText(
+                &cvw,
+                fmts.code,
+                &D2D_RECT_F {
+                    left: rect.l + pad_l,
+                    top: bay_rect.b + 6.0,
+                    right: rect.r - pad_r,
+                    bottom: bay_rect.b + 22.0,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            let dx = if is_left {
+                chev_shift * 2.0
+            } else {
+                -chev_shift * 2.0
+            };
+            let chw: Vec<u16> = edge.open_chevron().encode_utf16().collect();
+            brush.SetColor(&color_hex(COL_TEXT, 1.0));
+            rt.DrawText(
+                &chw,
+                fmts.chevron,
+                &D2D_RECT_F {
+                    left: rect.l + pad_l + dx,
+                    top: rect.b - 28.0,
+                    right: rect.r - pad_r + dx,
+                    bottom: rect.b - 6.0,
+                },
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+}
+
 /// 4-corner L-bracket reticles strictly inside `rect` (or scaled outward around center).
-fn draw_reticles_4corner(
+pub(crate) fn draw_reticles_4corner(
     rt: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
     rect: RectF,
@@ -995,7 +1387,7 @@ fn draw_reticles_4corner(
 }
 
 /// 105° angled white sheen sweep across `rect` (`progress` in 0.0..=1.0).
-fn draw_sheen_105(
+pub(crate) fn draw_sheen_105(
     rt: &ID2D1DCRenderTarget,
     rect: RectF,
     progress: f32,
@@ -1195,7 +1587,7 @@ fn anim_progress(start: Option<Instant>, delay_ms: f32, dur_ms: f32, now: Instan
     }
 }
 
-fn clip_rect_for_wipe(rect: RectF, edge: DockEdge, progress: f32) -> RectF {
+pub(crate) fn clip_rect_for_wipe(rect: RectF, edge: DockEdge, progress: f32) -> RectF {
     let e = EASE_OP.eval(progress.clamp(0.0, 1.0));
     match edge {
         DockEdge::Right => RectF::new(rect.r - rect.w() * e, rect.t, rect.r, rect.b),
@@ -1251,6 +1643,104 @@ fn click_targets_match(pressed: HitTarget, released: HitTarget) -> bool {
         (pressed, released),
         (HitTarget::Silent, HitTarget::Standby) | (HitTarget::Standby, HitTarget::Silent)
     )
+}
+
+fn compute_peek_action_rects(act_rect: RectF, is_left: bool) -> (RectF, RectF, f32) {
+    let top = act_rect.t + 1.0;
+    let bot = act_rect.b;
+    let mid_x = ((act_rect.l + act_rect.r) * 0.5).round();
+    let left_half = RectF::new(act_rect.l, top, mid_x, bot);
+    let right_half = RectF::new(mid_x, top, act_rect.r, bot);
+    if is_left {
+        (right_half, left_half, mid_x)
+    } else {
+        (left_half, right_half, mid_x)
+    }
+}
+
+fn format_card_foot_conv_label(conversation_id: Option<&str>) -> String {
+    let Some(raw) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "/c/--".to_string();
+    };
+    if raw.chars().count() <= 12 {
+        return format!("/c/{raw}");
+    }
+    if let Some(seg) = raw.split('-').next() {
+        if !seg.is_empty() && seg.chars().count() <= 12 {
+            return format!("/c/{seg}");
+        }
+    }
+    let end = raw
+        .char_indices()
+        .nth(8)
+        .map(|(i, _)| i)
+        .unwrap_or(raw.len());
+    format!("/c/{}", &raw[..end])
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_dark_wipe_rect_button(
+    rt: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    fmt: &IDWriteTextFormat,
+    rect: RectF,
+    label: &str,
+    hov_e: f32,
+    rest_fg_rgb: u32,
+    hover_fg_rgb: u32,
+    wipe_bg_rgb: u32,
+    opacity: f32,
+) {
+    let lw: Vec<u16> = label.encode_utf16().collect();
+    let t = hov_e.clamp(0.0, 1.0);
+    let d2d_rect = rect.to_d2d();
+    if t <= 0.005 {
+        brush.SetColor(&color_hex(rest_fg_rgb, opacity));
+        rt.DrawText(
+            &lw,
+            fmt,
+            &d2d_rect,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    } else if t >= 0.995 {
+        brush.SetColor(&color_hex(wipe_bg_rgb, opacity));
+        rt.FillRectangle(&d2d_rect, brush);
+        brush.SetColor(&color_hex(hover_fg_rgb, opacity));
+        rt.DrawText(
+            &lw,
+            fmt,
+            &d2d_rect,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    } else {
+        brush.SetColor(&color_hex(rest_fg_rgb, opacity));
+        rt.DrawText(
+            &lw,
+            fmt,
+            &d2d_rect,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        let wipe_r = RectF::new(rect.l, rect.t, rect.l + rect.w() * t, rect.b);
+        rt.PushAxisAlignedClip(&wipe_r.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        brush.SetColor(&color_hex(wipe_bg_rgb, opacity));
+        rt.FillRectangle(&d2d_rect, brush);
+        brush.SetColor(&color_hex(hover_fg_rgb, opacity));
+        rt.DrawText(
+            &lw,
+            fmt,
+            &d2d_rect,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        rt.PopAxisAlignedClip();
+    }
 }
 
 impl AppState {
@@ -1420,7 +1910,7 @@ impl AppState {
         let fmt_mono_btn = make_text_format(
             &dwrite_factory,
             consolas,
-            10.0,
+            10.5,
             DWRITE_FONT_WEIGHT_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -1618,8 +2108,20 @@ impl AppState {
             DWRITE_WORD_WRAPPING_NO_WRAP,
         );
 
-        let mon = target_dock_monitor(true);
+        let mon = resolve_dock_monitor(
+            config.dock_monitor,
+            config.dock_monitor_device.as_deref(),
+        );
         let eff_dpi = compute_effective_dpi_for_monitor(mon.work, mon.dpi);
+        let standby_fmts = StandbyOwnedFormats {
+            v_count: fmt_standby_v_count.clone(),
+            h_count: fmt_standby_h_count.clone(),
+            code: fmt_standby_code.clone(),
+            kicker: fmt_mono_kicker.clone(),
+            chevron: fmt_chevron.clone(),
+            chevron_sm: fmt_chevron_sm.clone(),
+        };
+        let drag = DragController::new(&d2d_factory, &dwrite_factory, standby_fmts, config.drag_style);
         let dims = dims_for_edge(config.dock_edge);
         let items: Vec<NotifItem> = shared
             .lock()
@@ -1659,18 +2161,20 @@ impl AppState {
             config.dock_offset_dip,
             init_w,
             init_h,
-            dims.expanded_w,
-            dims.expanded_h,
         );
 
         let mut this = Self {
             hwnd,
             eff_dpi,
             monitor_work: mon.work,
-            prefer_secondary: true,
+            current_monitor: mon,
             fx_side,
             reduced_motion: !system_animations_enabled(),
             config,
+            drag,
+            drag_settle_anim: None,
+            suppress_next_rbutton_up: false,
+            in_render: false,
             shared,
             cached_items: items.clone(),
             card_layout_cache: HashMap::new(),
@@ -1723,6 +2227,8 @@ impl AppState {
             peek_locked_label: None,
             peek_ribbon: None,
             peek_body_retract_start: None,
+            outline_pulse_start: None,
+            outline_pulse_tone: None,
             peek_cached_height_dip: 118.0,
             known_visible_keys,
             shell_w_anim: FloatAnim::new(init_w, init_w, now, 0.0, 1.0, EASE_OP),
@@ -1765,6 +2271,8 @@ impl AppState {
             peek_body_sheen: None,
             peek_close_hover_t: 0.0,
             peek_close_sheen: None,
+            peek_read_hover_t: 0.0,
+            peek_expand_hover_t: 0.0,
             standby_hover_t: 0.0,
             standby_sheen: None,
             silent_hover_t: 0.0,
@@ -1932,6 +2440,7 @@ impl AppState {
         self.standby_wake_start = None;
         self.standby_retract_start = None;
         self.peek_body_retract_start = None;
+        self.reset_outline_pulse();
         self.peek_ribbon = None;
         self.peek_locked_label = None;
         self.list_is_jumping = false;
@@ -2017,7 +2526,7 @@ impl AppState {
         self.signal_wipe_start = Some(now);
         self.reticles = Some(ReticleAnim {
             start: now,
-            is_jump_lock: false,
+            kind: ReticleKind::Expand,
         });
         self.wake_start = Some(now);
 
@@ -2067,6 +2576,54 @@ impl AppState {
         ));
     }
 
+    fn reset_outline_pulse(&mut self) {
+        self.outline_pulse_start = None;
+        self.outline_pulse_tone = None;
+    }
+
+    fn outline_pulse_profile(
+        &self,
+        items: &[NotifItem],
+        now: Instant,
+    ) -> Option<OutlinePulseProfile> {
+        if self.busy_lock
+            || self.drag.is_active()
+            || self.drag_settle_anim.is_some()
+            || self.retreat_view.is_some()
+            || self.retreat_start.is_some()
+            || self.pending_reveal.is_some()
+            || !self.shell_w_anim.is_done(now)
+            || !self.shell_h_anim.is_done(now)
+        {
+            return None;
+        }
+        match self.view {
+            ViewState::Peek => {
+                if self.reticles.is_none()
+                    && self.shutter.is_none()
+                    && anim_progress(self.wake_start, 0.0, 560.0, now).is_none()
+                {
+                    Some(PEEK_PULSE_PROFILE)
+                } else {
+                    None
+                }
+            }
+            ViewState::Standby => {
+                let has_unread = items.iter().any(|i| !i.read);
+                if has_unread
+                    && self.shutter.is_none()
+                    && self.standby_retract_start.is_none()
+                    && anim_progress(self.standby_wake_start, 0.0, 190.0, now).is_none()
+                {
+                    Some(STANDBY_PULSE_PROFILE)
+                } else {
+                    None
+                }
+            }
+            ViewState::Silent | ViewState::Expanded => None,
+        }
+    }
+
     fn transition_to(
         &mut self,
         next_view: ViewState,
@@ -2075,6 +2632,7 @@ impl AppState {
         cursor_screen: Option<POINT>,
     ) {
         self.clear_pending_transitions();
+        self.reset_outline_pulse();
         self.dwell_start = None;
         self.silent_grace_until = None;
         let items = self.visible_items();
@@ -2125,6 +2683,15 @@ impl AppState {
         };
 
         self.view = actual_next;
+        if actual_next != prev {
+            self.peek_read_hover_t = 0.0;
+            self.peek_expand_hover_t = 0.0;
+            if prev == ViewState::Expanded || actual_next == ViewState::Expanded {
+                for anim in self.card_anims.values_mut() {
+                    anim.toggle_read_hover_t = 0.0;
+                }
+            }
+        }
         let cut = outer_chamfer_for_state(actual_next);
         let sh = shadow_offset_for_state(actual_next);
 
@@ -2181,6 +2748,7 @@ impl AppState {
         }
 
         self.busy_lock = true;
+        self.reset_outline_pulse();
         self.retreat_view = Some(self.view);
         self.retreat_start = Some(Instant::now());
         self.play_close_blade(self.view, &items);
@@ -2198,6 +2766,7 @@ impl AppState {
             return;
         }
         self.busy_lock = true;
+        self.reset_outline_pulse();
         self.standby_wake_start = None;
         self.standby_retract_start = Some(Instant::now());
         self.schedule_action(45.0, PendingActionKind::StandbyToSilentStage2);
@@ -2233,6 +2802,7 @@ impl AppState {
             return;
         };
         self.busy_lock = true;
+        self.reset_outline_pulse();
         self.peek_hover_hold = true;
         self.peek_locked_label = Some("LOCK");
         let now = Instant::now();
@@ -2248,7 +2818,7 @@ impl AppState {
         if !self.reduced_motion {
             self.reticles = Some(ReticleAnim {
                 start: now,
-                is_jump_lock: true,
+                kind: ReticleKind::JumpLock,
             });
             self.peek_body_sheen = Some(now);
         }
@@ -2276,6 +2846,7 @@ impl AppState {
             return;
         };
         self.busy_lock = true;
+        self.reset_outline_pulse();
         self.peek_hover_hold = true;
         let (text, rgb, delay) = match mode {
             PeekDisappearMode::Read => ("✓ READ // 已标为已读", COL_BLUE_BRIGHT, 180.0),
@@ -2318,7 +2889,7 @@ impl AppState {
         if !self.reduced_motion {
             self.reticles = Some(ReticleAnim {
                 start: now,
-                is_jump_lock: true,
+                kind: ReticleKind::JumpLock,
             });
         }
         let lock_ms = if self.reduced_motion { 90.0 } else { 340.0 };
@@ -2498,9 +3069,142 @@ impl AppState {
     }
 
     fn refresh_monitor(&mut self) {
-        let mon = target_dock_monitor(self.prefer_secondary);
+        let mon = resolve_dock_monitor(
+            self.config.dock_monitor,
+            self.config.dock_monitor_device.as_deref(),
+        );
         self.monitor_work = mon.work;
         self.eff_dpi = compute_effective_dpi_for_monitor(mon.work, mon.dpi);
+        self.current_monitor = mon;
+    }
+
+    fn begin_active_drag(&mut self, pt: POINT) {
+        self.clear_pending_transitions();
+        self.drag_settle_anim = None;
+        self.dwell_start = None;
+        self.silent_grace_until = None;
+        self.reset_outline_pulse();
+        let dims = dims_for_edge(self.config.dock_edge);
+        let now = Instant::now();
+        self.view = ViewState::Standby;
+        self.shell_w_anim = FloatAnim::new(dims.standby_w, dims.standby_w, now, 0.0, 1.0, EASE_OP);
+        self.shell_h_anim = FloatAnim::new(dims.standby_h, dims.standby_h, now, 0.0, 1.0, EASE_OP);
+        self.cut_anim = FloatAnim::new(
+            outer_chamfer_for_state(ViewState::Standby),
+            outer_chamfer_for_state(ViewState::Standby),
+            now,
+            0.0,
+            1.0,
+            EASE_OP,
+        );
+        self.sh_off_anim = FloatAnim::new(
+            shadow_offset_for_state(ViewState::Standby),
+            shadow_offset_for_state(ViewState::Standby),
+            now,
+            0.0,
+            1.0,
+            EASE_OP,
+        );
+        self.shell_w_cur = dims.standby_w;
+        self.shell_h_cur = dims.standby_h;
+        self.drag.activate(pt, self.last_shell_rc);
+        let items = self.visible_items();
+        let unread = items.iter().filter(|i| !i.read).count();
+        let tone = self.shell_tone(&items);
+        self.drag.tick_and_render(
+            self.hwnd,
+            16.67,
+            now,
+            self.reduced_motion,
+            unread,
+            tone,
+            self.config.top_dwell_ms,
+        );
+        self.render_and_present();
+        self.sync_anim_timer();
+    }
+
+    fn cancel_active_drag(&mut self) {
+        if !self.drag.is_active() {
+            return;
+        }
+        let was_rail = self.drag.phase() == DragPhase::Rail;
+        let from_off = self.drag.rail_offset_dip();
+        let to_off = self.drag.orig_offset_dip();
+        self.drag.cancel();
+        let items = self.visible_items();
+        let rest = self.rest_state(&items);
+        if was_rail && !self.reduced_motion && (from_off - to_off).abs() > 0.5 {
+            self.drag_settle_anim = Some(FloatAnim::new(
+                from_off,
+                to_off,
+                Instant::now(),
+                0.0,
+                180.0,
+                EASE_OP,
+            ));
+        } else {
+            self.drag_settle_anim = None;
+        }
+        self.transition_to(rest, true, false, None);
+        self.verify_pointer_still_inside();
+        self.sync_anim_timer();
+    }
+
+    fn apply_drag_commit(&mut self, commit: DragCommit) {
+        self.drag_settle_anim = None;
+        let prev_device = self.current_monitor.device_name.clone();
+        self.config.dock_edge = commit.edge;
+        self.config.dock_offset_dip = Some(commit.offset_dip);
+        self.config.dock_monitor = commit.monitor_pref;
+        self.config.dock_monitor_device = commit.monitor_device;
+        save_config(&self.config);
+        self.refresh_monitor();
+        if self.current_monitor.device_name != prev_device {
+            self.apply_topmost();
+        }
+
+        let items = self.visible_items();
+        let has_unread = items.iter().any(|i| !i.read);
+        let now = Instant::now();
+        self.view = ViewState::Standby;
+        let dims = dims_for_edge(self.config.dock_edge);
+        self.shell_w_anim = FloatAnim::new(dims.standby_w, dims.standby_w, now, 0.0, 1.0, EASE_OP);
+        self.shell_h_anim = FloatAnim::new(dims.standby_h, dims.standby_h, now, 0.0, 1.0, EASE_OP);
+        self.cut_anim = FloatAnim::new(
+            outer_chamfer_for_state(ViewState::Standby),
+            outer_chamfer_for_state(ViewState::Standby),
+            now,
+            0.0,
+            1.0,
+            EASE_OP,
+        );
+        self.sh_off_anim = FloatAnim::new(
+            shadow_offset_for_state(ViewState::Standby),
+            shadow_offset_for_state(ViewState::Standby),
+            now,
+            0.0,
+            1.0,
+            EASE_OP,
+        );
+        self.shell_w_cur = dims.standby_w;
+        self.shell_h_cur = dims.standby_h;
+        if !self.reduced_motion {
+            if commit.switched_edge {
+                self.standby_wake_start = Some(now);
+                self.standby_sheen = Some(now);
+            }
+            self.reticles = Some(ReticleAnim {
+                start: now,
+                kind: ReticleKind::DropPulse,
+            });
+        }
+        if !has_unread {
+            self.schedule_action(800.0, PendingActionKind::PostDropRetractToSilent);
+        }
+        self.render_and_present();
+        self.verify_pointer_still_inside();
+        self.sync_anim_timer();
     }
 
     fn apply_topmost(&self) {
@@ -2536,10 +3240,20 @@ impl AppState {
             self.pointer_inside_shell = true;
             self.hover_x = (pt.x - self.last_shell_rc.left) as f32 / scale;
             self.hover_y = (pt.y - self.last_shell_rc.top) as f32 / scale;
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
         } else {
             self.pointer_inside_shell = false;
             self.hover_x = -100.0;
             self.hover_y = -100.0;
+            self.last_hover_target = HitTarget::None;
             if self.view == ViewState::Peek && !self.busy_lock {
                 self.peek_hover_hold = false;
             }
@@ -2547,6 +3261,12 @@ impl AppState {
     }
 
     fn needs_anim_tick(&self, now: Instant) -> bool {
+        if self.drag.is_active() {
+            return true;
+        }
+        if self.drag_settle_anim.map(|a| !a.is_done(now)).unwrap_or(false) {
+            return true;
+        }
         if !self.pending_actions.is_empty() {
             return true;
         }
@@ -2555,6 +3275,17 @@ impl AppState {
             && !self.peek_hover_hold
             && !self.busy_lock
         {
+            return true;
+        }
+        let pulse_wants_tick = !self.reduced_motion
+            && !self.busy_lock
+            && self.retreat_start.is_none()
+            && self.pending_reveal.is_none()
+            && (self.view == ViewState::Peek
+                || (self.view == ViewState::Standby
+                    && self.standby_retract_start.is_none()
+                    && self.cached_items.iter().any(|i| !i.read)));
+        if pulse_wants_tick {
             return true;
         }
         if self.dwell_start.is_some() || self.silent_grace_until.is_some() {
@@ -2577,12 +3308,17 @@ impl AppState {
             return true;
         }
         if let Some(r) = self.reticles {
-            if r.is_jump_lock {
-                if anim_progress(Some(r.start), 0.0, 260.0, now).is_some() {
-                    return true;
+            match r.kind {
+                ReticleKind::JumpLock | ReticleKind::DropPulse => {
+                    if anim_progress(Some(r.start), 0.0, 260.0, now).is_some() {
+                        return true;
+                    }
                 }
-            } else if anim_progress(Some(r.start), 80.0, 520.0, now).is_some() {
-                return true;
+                ReticleKind::Expand => {
+                    if anim_progress(Some(r.start), 80.0, 520.0, now).is_some() {
+                        return true;
+                    }
+                }
             }
         }
         if anim_progress(self.wake_start, 0.0, 560.0, now).is_some() {
@@ -2610,9 +3346,16 @@ impl AppState {
         {
             return true;
         }
+        let peek_hit = if self.pointer_inside_shell && self.view == ViewState::Peek && !self.busy_lock {
+            self.hit_test_dip(self.hover_x, self.hover_y)
+        } else {
+            HitTarget::None
+        };
         if self.hover_needs_step(self.exp_header_hover_t, self.pointer_inside_shell && self.exp_header_hit.contains(self.hover_x, self.hover_y))
             || self.hover_needs_step(self.peek_body_hover_t, self.pointer_inside_shell && self.peek_body_hit.contains(self.hover_x, self.hover_y))
             || self.hover_needs_step(self.peek_close_hover_t, self.pointer_inside_shell && self.peek_close_hit.contains(self.hover_x, self.hover_y))
+            || self.hover_needs_step(self.peek_read_hover_t, peek_hit == HitTarget::PeekRead)
+            || self.hover_needs_step(self.peek_expand_hover_t, peek_hit == HitTarget::PeekExpand)
             || self.hover_needs_step(self.standby_hover_t, self.pointer_inside_shell && self.view == ViewState::Standby)
             || self.hover_needs_step(self.silent_hover_t, self.pointer_inside_shell && self.view == ViewState::Silent)
         {
@@ -2645,6 +3388,15 @@ impl AppState {
                     0.0
                 };
                 if self.hover_needs_step(a.hover_t, target_hover > 0.5) {
+                    return true;
+                }
+                let target_toggle_hover = self.pointer_inside_shell
+                    && self.view == ViewState::Expanded
+                    && !self.busy_lock
+                    && self.card_hits.iter().any(|c| {
+                        c.key == item.key && c.toggle_read_rect.contains(self.hover_x, self.hover_y)
+                    });
+                if self.hover_needs_step(a.toggle_read_hover_t, target_toggle_hover) {
                     return true;
                 }
                 if anim_progress(a.sheen_start, 0.0, 420.0, now).is_some()
@@ -2701,11 +3453,46 @@ impl AppState {
         }
     }
 
-    fn tick_animations(&mut self) {
+    /// Returns `true` if the caller should call `ReleaseCapture()` after releasing `&mut self`.
+    fn tick_animations(&mut self) -> bool {
         let now = Instant::now();
         let dt_ms = (now.saturating_duration_since(self.last_frame_ts).as_secs_f32() * 1000.0)
             .clamp(1.0, 100.0);
         self.last_frame_ts = now;
+
+        if self.drag.is_active() {
+            let esc_down = unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 };
+            if esc_down {
+                self.pressed_target = HitTarget::None;
+                self.cancel_active_drag();
+                return true;
+            }
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                self.drag.update_cursor(pt, self.last_shell_rc, self.reduced_motion);
+            }
+            let items = self.visible_items();
+            let unread = items.iter().filter(|i| !i.read).count();
+            let tone = self.shell_tone(&items);
+            self.drag.tick_and_render(
+                self.hwnd,
+                dt_ms,
+                now,
+                self.reduced_motion,
+                unread,
+                tone,
+                self.config.top_dwell_ms,
+            );
+            self.render_and_present();
+            self.sync_anim_timer();
+            return false;
+        }
+
+        if let Some(sa) = self.drag_settle_anim {
+            if sa.is_done(now) {
+                self.drag_settle_anim = None;
+            }
+        }
 
         // 1. Due scheduled actions
         let mut due_actions = Vec::new();
@@ -2728,7 +3515,7 @@ impl AppState {
             if dwell <= 0.0 || elapsed >= dwell {
                 self.dwell_start = None;
                 self.transition_to(ViewState::Standby, false, true, None);
-                return;
+                return false;
             }
         }
 
@@ -2743,7 +3530,7 @@ impl AppState {
                     && !self.busy_lock
                 {
                     self.collapse_standby_to_silent();
-                    return;
+                    return false;
                 }
             }
         }
@@ -2757,7 +3544,7 @@ impl AppState {
             self.peek_remaining_ms = (self.peek_remaining_ms - dt_ms).max(0.0);
             if self.peek_remaining_ms <= 0.0 {
                 self.trigger_peek_disappear(PeekDisappearMode::Timeout);
-                return;
+                return false;
             }
         }
 
@@ -2799,6 +3586,24 @@ impl AppState {
         }
         Self::step_hover(&mut self.peek_close_hover_t, peek_c_want, dt_ms, self.reduced_motion);
 
+        let peek_hit = if self.pointer_inside_shell && self.view == ViewState::Peek && !self.busy_lock {
+            self.hit_test_dip(self.hover_x, self.hover_y)
+        } else {
+            HitTarget::None
+        };
+        Self::step_hover(
+            &mut self.peek_read_hover_t,
+            peek_hit == HitTarget::PeekRead,
+            dt_ms,
+            self.reduced_motion,
+        );
+        Self::step_hover(
+            &mut self.peek_expand_hover_t,
+            peek_hit == HitTarget::PeekExpand,
+            dt_ms,
+            self.reduced_motion,
+        );
+
         let standby_want = self.pointer_inside_shell && self.view == ViewState::Standby;
         if standby_want && self.standby_hover_t < 0.02 && !self.reduced_motion {
             self.standby_sheen = Some(now);
@@ -2823,6 +3628,12 @@ impl AppState {
                     .card_hits
                     .iter()
                     .any(|c| c.key == item.key && c.rect.contains(self.hover_x, self.hover_y));
+            let want_toggle_hover = self.pointer_inside_shell
+                && self.view == ViewState::Expanded
+                && !self.busy_lock
+                && self.card_hits.iter().any(|c| {
+                    c.key == item.key && c.toggle_read_rect.contains(self.hover_x, self.hover_y)
+                });
             let anim = self
                 .card_anims
                 .entry(item.key.clone())
@@ -2831,6 +3642,12 @@ impl AppState {
                 anim.sheen_start = Some(now);
             }
             Self::step_hover(&mut anim.hover_t, want_hover, dt_ms, self.reduced_motion);
+            Self::step_hover(
+                &mut anim.toggle_read_hover_t,
+                want_toggle_hover,
+                dt_ms,
+                self.reduced_motion,
+            );
             let target_read = if item.read { 1.0 } else { 0.0 };
             if self.reduced_motion {
                 anim.read_t = target_read;
@@ -2858,6 +3675,9 @@ impl AppState {
         if anim_progress(self.wake_start, 0.0, 560.0, now).is_none() {
             self.wake_start = None;
         }
+        if anim_progress(self.standby_wake_start, 0.0, 190.0, now).is_none() {
+            self.standby_wake_start = None;
+        }
         if anim_progress(self.exp_header_sheen, 0.0, 420.0, now).is_none() {
             self.exp_header_sheen = None;
         }
@@ -2882,15 +3702,27 @@ impl AppState {
             }
         }
         if let Some(r) = self.reticles {
-            let dur = if r.is_jump_lock { 260.0 } else { 520.0 };
-            let delay = if r.is_jump_lock { 0.0 } else { 80.0 };
+            let (delay, dur) = match r.kind {
+                ReticleKind::JumpLock | ReticleKind::DropPulse => (0.0, 260.0),
+                ReticleKind::Expand => (80.0, 520.0),
+            };
             if anim_progress(Some(r.start), delay, dur, now).is_none() && !self.busy_lock {
                 self.reticles = None;
             }
         }
+        let tone = self.shell_tone(&items);
+        if self.outline_pulse_profile(&items, now).is_some() && !self.reduced_motion {
+            if self.outline_pulse_start.is_none() || self.outline_pulse_tone != Some(tone) {
+                self.outline_pulse_start = Some(now);
+                self.outline_pulse_tone = Some(tone);
+            }
+        } else {
+            self.reset_outline_pulse();
+        }
 
         self.render_and_present();
         self.sync_anim_timer();
+        false
     }
 
     fn execute_pending_action(&mut self, action: PendingActionKind) {
@@ -3080,6 +3912,16 @@ impl AppState {
                 self.trigger_header_count_tick(prev_unread, 0);
                 self.sync_known_visible_keys();
             }
+            PendingActionKind::PostDropRetractToSilent => {
+                if !self.drag.is_active()
+                    && !self.busy_lock
+                    && self.view == ViewState::Standby
+                    && !self.pointer_inside_shell
+                    && !self.cached_items.iter().any(|i| !i.read)
+                {
+                    self.collapse_standby_to_silent();
+                }
+            }
         }
     }
 
@@ -3096,21 +3938,84 @@ impl AppState {
         let cur_cut = self.cut_anim.value(now).max(0.0);
         let cur_sh_off = self.sh_off_anim.value(now).max(0.0);
 
+        let tone = self.shell_tone(&items);
+        let pulse_profile = self.outline_pulse_profile(&items, now);
+        if pulse_profile.is_some() && !self.reduced_motion {
+            if self.outline_pulse_start.is_none() || self.outline_pulse_tone != Some(tone) {
+                self.outline_pulse_start = Some(now);
+                self.outline_pulse_tone = Some(tone);
+            }
+        } else {
+            self.reset_outline_pulse();
+        }
+        let outline_pulse: Option<OutlinePulseSample> = if let Some(profile) = pulse_profile {
+            if self.reduced_motion {
+                // Reduced-motion static fallback (no infinite animation loop)
+                let (static_outset, static_stroke) = if self.view == ViewState::Standby {
+                    (3.5, 1.4)
+                } else {
+                    (4.0, 1.5)
+                };
+                Some(OutlinePulseSample {
+                    outset_dip: static_outset,
+                    stroke_dip: static_stroke,
+                    alpha: 0.52,
+                    rim_boost: 0.35,
+                })
+            } else {
+                self.outline_pulse_start.and_then(|st| {
+                    let elapsed_ms = now.saturating_duration_since(st).as_secs_f32() * 1000.0;
+                    sample_outline_pulse(elapsed_ms, profile)
+                })
+            }
+        } else {
+            None
+        };
+
+        let is_detached_drag = self.drag.phase() == DragPhase::Detached;
+        let is_rail_drag = self.drag.phase() == DragPhase::Rail;
+        let rail_pull_dip = if is_rail_drag && !self.reduced_motion {
+            self.drag.rail_pull_dip()
+        } else {
+            0.0
+        };
+        let active_offset_dip = if is_rail_drag {
+            Some(self.drag.rail_offset_dip())
+        } else if let Some(sa) = self.drag_settle_anim {
+            Some(sa.value(now))
+        } else {
+            self.config.dock_offset_dip
+        };
+
         let dims = dims_for_edge(self.config.dock_edge);
         let (shell_rc, fx_side) = compute_docked_shell_rect(
             self.monitor_work,
             self.eff_dpi,
             self.config.dock_edge,
-            self.config.dock_offset_dip,
+            active_offset_dip,
             cur_w_dip,
             cur_h_dip,
-            dims.expanded_w,
-            dims.expanded_h,
         );
         self.fx_side = fx_side;
         // Shrink transparent margin when outset lock reticles are not active to cut upload area 45-85%.
-        let margin_dip = if self.reticles.is_some() {
+        let margin_dip = if is_rail_drag {
+            (rail_pull_dip.ceil() + cur_sh_off + 8.0).max(16.0)
+        } else if self.reticles.is_some() {
             LAYERED_MARGIN_DIP
+        } else if self.view == ViewState::Peek
+            && !self.busy_lock
+            && self.retreat_start.is_none()
+            && self.pending_reveal.is_none()
+        {
+            PEEK_PULSE_MARGIN_DIP
+        } else if self.view == ViewState::Standby
+            && !self.busy_lock
+            && self.retreat_start.is_none()
+            && self.pending_reveal.is_none()
+            && self.standby_retract_start.is_none()
+            && items.iter().any(|i| !i.read)
+        {
+            STANDBY_PULSE_MARGIN_DIP
         } else {
             (cur_sh_off + 2.0).ceil().max(4.0)
         };
@@ -3127,12 +4032,19 @@ impl AppState {
         self.last_shell_rc = shell_rc;
         self.last_shell_win_off = (shell_off_x_px, shell_off_y_px);
 
+        let (pull_dx, pull_dy) = match self.config.dock_edge {
+            DockEdge::Right => (-rail_pull_dip, 0.0),
+            DockEdge::Left => (rail_pull_dip, 0.0),
+            DockEdge::Top => (0.0, rail_pull_dip),
+            DockEdge::Bottom => (0.0, -rail_pull_dip),
+        };
         let shell_rect = RectF::new(
             shell_off_x_px as f32 / scale,
             shell_off_y_px as f32 / scale,
             (shell_off_x_px + (shell_rc.right - shell_rc.left)) as f32 / scale,
             (shell_off_y_px + (shell_rc.bottom - shell_rc.top)) as f32 / scale,
-        );
+        )
+        .offset(pull_dx, pull_dy);
 
         let bind_rc = RECT {
             left: 0,
@@ -3152,7 +4064,6 @@ impl AppState {
             shell_rect.r - ir,
             shell_rect.b - ib,
         );
-        let tone = self.shell_tone(&items);
         let corner = shell_chamfer_corner(self.config.dock_edge);
         let inner_cut = inner_chamfer(cur_cut, b_dip);
         let shell_alpha = if self.view == ViewState::Silent && self.pending_reveal.is_none() {
@@ -3172,6 +4083,9 @@ impl AppState {
             dc_rt.BeginDraw();
             dc_rt.Clear(Some(&color_hex(0x000000, 0.0)));
 
+            if is_detached_drag {
+                dc_rt.EndDraw(None, None)
+            } else {
             // LAYER 1: Docked-edge-flush 0-blur hard offset shadow
             let sh_rect = match self.config.dock_edge {
                 DockEdge::Right => RectF::new(
@@ -3208,7 +4122,14 @@ impl AppState {
             if let Some(border_geo) =
                 create_single_chamfer_geo(&factory, shell_rect, corner, cur_cut)
             {
-                brush.SetColor(&color_hex(tone.outline_rgb(), shell_alpha));
+                let border_rgb = if is_rail_drag {
+                    COL_INK
+                } else if let Some(ps) = outline_pulse {
+                    lerp_rgb(tone.outline_rgb(), tone.pulse_rim_rgb(), ps.rim_boost * 0.85)
+                } else {
+                    tone.outline_rgb()
+                };
+                brush.SetColor(&color_hex(border_rgb, shell_alpha));
                 dc_rt.FillGeometry(&border_geo, &brush, None);
             }
 
@@ -3359,66 +4280,163 @@ impl AppState {
                 dc_rt.PopLayer();
             }
 
+            // LAYER 3.5: Continuous cyclic AK/UI outward outline pulse on Peek & unread Standby
+            if let Some(ps) = outline_pulse {
+                if ps.alpha > 0.01 {
+                    if let Some(pulse_geo) = create_open_chamfer_outline_geo(
+                        &factory,
+                        shell_rect,
+                        self.config.dock_edge,
+                        cur_cut,
+                        ps.outset_dip,
+                    ) {
+                        brush.SetColor(&color_hex(tone.pulse_rgb(), ps.alpha * shell_alpha));
+                        dc_rt.DrawGeometry(&pulse_geo, &brush, ps.stroke_dip, None);
+                    }
+                }
+            }
+
             // LAYER 4: Outset calibration lock reticles (inset: -7px)
             if let Some(ret) = self.reticles {
                 let outer = shell_rect.inset(-7.0, -7.0);
-                if ret.is_jump_lock {
-                    let p = anim_progress(Some(ret.start), 0.0, 260.0, now).unwrap_or(1.0);
-                    let e = EASE_OP.eval(p);
-                    let s = lerp(1.22, 1.0, e);
-                    draw_reticles_4corner(
-                        &dc_rt,
-                        &brush,
-                        outer,
-                        12.0,
-                        2.0,
-                        s,
-                        e,
-                        tone.signal_rgb(),
-                    );
-                    brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * e));
-                    let cx = (outer.l + outer.r) * 0.5;
-                    let cy = (outer.t + outer.b) * 0.5;
-                    let sr = RectF::new(
-                        cx - outer.w() * 0.5 * s,
-                        cy - outer.h() * 0.5 * s,
-                        cx + outer.w() * 0.5 * s,
-                        cy + outer.h() * 0.5 * s,
-                    );
-                    dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
-                } else if let Some(p) = anim_progress(Some(ret.start), 80.0, 520.0, now) {
-                    let (op, s) = if p < 0.42 {
-                        let e = EASE_OP.eval(p / 0.42);
-                        (e, lerp(1.24, 1.0, e))
-                    } else if p < 0.78 {
-                        (1.0, 1.0)
-                    } else {
-                        (((1.0 - p) / 0.22).clamp(0.0, 1.0), 1.0)
+                match ret.kind {
+                    ReticleKind::JumpLock => {
+                        let p = anim_progress(Some(ret.start), 0.0, 260.0, now).unwrap_or(1.0);
+                        let e = EASE_OP.eval(p);
+                        let s = lerp(1.22, 1.0, e);
+                        draw_reticles_4corner(
+                            &dc_rt,
+                            &brush,
+                            outer,
+                            12.0,
+                            2.0,
+                            s,
+                            e,
+                            tone.signal_rgb(),
+                        );
+                        brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * e));
+                        let cx = (outer.l + outer.r) * 0.5;
+                        let cy = (outer.t + outer.b) * 0.5;
+                        let sr = RectF::new(
+                            cx - outer.w() * 0.5 * s,
+                            cy - outer.h() * 0.5 * s,
+                            cx + outer.w() * 0.5 * s,
+                            cy + outer.h() * 0.5 * s,
+                        );
+                        dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
+                    }
+                    ReticleKind::DropPulse => {
+                        if let Some(p) = anim_progress(Some(ret.start), 0.0, 260.0, now) {
+                            let (op, s) = if p < 0.45 {
+                                let e = EASE_OP.eval(p / 0.45);
+                                (e, lerp(1.22, 1.0, e))
+                            } else {
+                                (((1.0 - p) / 0.55).clamp(0.0, 1.0), 1.0)
+                            };
+                            draw_reticles_4corner(
+                                &dc_rt,
+                                &brush,
+                                outer,
+                                12.0,
+                                2.0,
+                                s,
+                                op,
+                                tone.signal_rgb(),
+                            );
+                            brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * op));
+                            let cx = (outer.l + outer.r) * 0.5;
+                            let cy = (outer.t + outer.b) * 0.5;
+                            let sr = RectF::new(
+                                cx - outer.w() * 0.5 * s,
+                                cy - outer.h() * 0.5 * s,
+                                cx + outer.w() * 0.5 * s,
+                                cy + outer.h() * 0.5 * s,
+                            );
+                            dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
+                        }
+                    }
+                    ReticleKind::Expand => {
+                        if let Some(p) = anim_progress(Some(ret.start), 80.0, 520.0, now) {
+                            let (op, s) = if p < 0.42 {
+                                let e = EASE_OP.eval(p / 0.42);
+                                (e, lerp(1.24, 1.0, e))
+                            } else if p < 0.78 {
+                                (1.0, 1.0)
+                            } else {
+                                (((1.0 - p) / 0.22).clamp(0.0, 1.0), 1.0)
+                            };
+                            draw_reticles_4corner(
+                                &dc_rt,
+                                &brush,
+                                outer,
+                                12.0,
+                                2.0,
+                                s,
+                                op,
+                                tone.signal_rgb(),
+                            );
+                            brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * op));
+                            let cx = (outer.l + outer.r) * 0.5;
+                            let cy = (outer.t + outer.b) * 0.5;
+                            let sr = RectF::new(
+                                cx - outer.w() * 0.5 * s,
+                                cy - outer.h() * 0.5 * s,
+                                cx + outer.w() * 0.5 * s,
+                                cy + outer.h() * 0.5 * s,
+                            );
+                            dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
+                        }
+                    }
+                }
+            }
+
+            // LAYER 3.6: Persisted standby anchor tick when Expanded panel is temporarily clamped
+            if self.view == ViewState::Expanded {
+                let (sb_rc, _) = compute_docked_shell_rect(
+                    self.monitor_work,
+                    self.eff_dpi,
+                    self.config.dock_edge,
+                    self.config.dock_offset_dip,
+                    dims.standby_w,
+                    dims.standby_h,
+                );
+                let delta_px = if self.config.dock_edge.is_horizontal() {
+                    (sb_rc.right - shell_rc.right).abs()
+                } else {
+                    (sb_rc.top - shell_rc.top).abs()
+                };
+                if delta_px > 2 {
+                    let tick = match self.config.dock_edge {
+                        DockEdge::Right => {
+                            let cy = ((sb_rc.top + sb_rc.bottom) as f32 * 0.5 - shell_rc.top as f32) / scale;
+                            let ty = (shell_rect.t + cy - 9.0).clamp(shell_rect.t + 4.0, shell_rect.b - 22.0);
+                            RectF::new(shell_rect.r - 4.0, ty, shell_rect.r, ty + 18.0)
+                        }
+                        DockEdge::Left => {
+                            let cy = ((sb_rc.top + sb_rc.bottom) as f32 * 0.5 - shell_rc.top as f32) / scale;
+                            let ty = (shell_rect.t + cy - 9.0).clamp(shell_rect.t + 4.0, shell_rect.b - 22.0);
+                            RectF::new(shell_rect.l, ty, shell_rect.l + 4.0, ty + 18.0)
+                        }
+                        DockEdge::Top => {
+                            let cx = ((sb_rc.left + sb_rc.right) as f32 * 0.5 - shell_rc.left as f32) / scale;
+                            let tx = (shell_rect.l + cx - 11.0).clamp(shell_rect.l + 4.0, shell_rect.r - 26.0);
+                            RectF::new(tx, shell_rect.t, tx + 22.0, shell_rect.t + 4.0)
+                        }
+                        DockEdge::Bottom => {
+                            let cx = ((sb_rc.left + sb_rc.right) as f32 * 0.5 - shell_rc.left as f32) / scale;
+                            let tx = (shell_rect.l + cx - 11.0).clamp(shell_rect.l + 4.0, shell_rect.r - 26.0);
+                            RectF::new(tx, shell_rect.b - 4.0, tx + 22.0, shell_rect.b)
+                        }
                     };
-                    draw_reticles_4corner(
-                        &dc_rt,
-                        &brush,
-                        outer,
-                        12.0,
-                        2.0,
-                        s,
-                        op,
-                        tone.signal_rgb(),
-                    );
-                    brush.SetColor(&color_hex(tone.signal_rgb(), 0.48 * op));
-                    let cx = (outer.l + outer.r) * 0.5;
-                    let cy = (outer.t + outer.b) * 0.5;
-                    let sr = RectF::new(
-                        cx - outer.w() * 0.5 * s,
-                        cy - outer.h() * 0.5 * s,
-                        cx + outer.w() * 0.5 * s,
-                        cy + outer.h() * 0.5 * s,
-                    );
-                    dc_rt.DrawRectangle(&sr.to_d2d(), &brush, 1.0, None);
+                    brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
+                    dc_rt.FillRectangle(&tick.to_d2d(), &brush);
+                    brush.SetColor(&color_hex(COL_INK, 1.0));
+                    dc_rt.DrawRectangle(&tick.inset(0.5, 0.5).to_d2d(), &brush, 1.0, None);
                 }
             }
 
             dc_rt.EndDraw(None, None)
+            }
         };
 
         if hr.is_ok() {
@@ -3434,9 +4452,10 @@ impl AppState {
             let blend = BLENDFUNCTION {
                 BlendOp: 0, // AC_SRC_OVER
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: if is_detached_drag { 0 } else { 255 },
                 AlphaFormat: 1, // AC_SRC_ALPHA
             };
+            self.in_render = true;
             unsafe {
                 let _ = UpdateLayeredWindow(
                     self.hwnd,
@@ -3450,6 +4469,7 @@ impl AppState {
                     ULW_ALPHA,
                 );
             }
+            self.in_render = false;
         }
     }
 
@@ -3562,247 +4582,40 @@ impl AppState {
                 .map(|p| clip_rect_for_wipe(rect, self.config.dock_edge, p))
         };
 
+        let unread = items.iter().filter(|i| !i.read).count();
+        let chev_shift = EASE_EMPH.eval(self.standby_hover_t);
+        let sheen_p = anim_progress(self.standby_sheen, 0.0, 420.0, now);
+        let rail_thick = if self.drag.phase() == DragPhase::Rail {
+            5.0
+        } else {
+            3.0
+        };
+        let fmts = StandbyTextFormats {
+            v_count: &self.fmt_standby_v_count,
+            h_count: &self.fmt_standby_h_count,
+            code: &self.fmt_standby_code,
+            kicker: &self.fmt_mono_kicker,
+            chevron: &self.fmt_chevron,
+            chevron_sm: &self.fmt_chevron_sm,
+        };
+
         unsafe {
             if let Some(cr) = clip_r {
                 rt.PushAxisAlignedClip(&cr.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             }
-
-            let bg = if tone == ShellTone::Caution {
-                COL_PAPER_CAUTION
-            } else {
-                COL_PAPER
-            };
-            brush.SetColor(&color_hex(bg, 1.0));
-            rt.FillRectangle(&rect.to_d2d(), brush);
-
-            let unread = items.iter().filter(|i| !i.read).count();
-            let count_str = format!("{:02}", unread.min(99));
-            let count_rgb = if tone == ShellTone::Standby {
-                0xD9DFE4
-            } else {
-                tone.signal_rgb()
-            };
-            let chev_shift = EASE_EMPH.eval(self.standby_hover_t);
-            let sheen_p = anim_progress(self.standby_sheen, 0.0, 420.0, now);
-
-            if self.config.dock_edge.is_horizontal() {
-                // Horizontal standby (184x26)
-                let rail = if self.config.dock_edge == DockEdge::Top {
-                    RectF::new(rect.l, rect.b - 3.0, rect.r, rect.b)
-                } else {
-                    RectF::new(rect.l, rect.t, rect.r, rect.t + 3.0)
-                };
-                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
-                rt.FillRectangle(&rail.to_d2d(), brush);
-
-                let bay_rect = RectF::new(rect.r - 62.0, rect.t, rect.r, rect.b);
-                let bay_pts = [
-                    D2D_POINT_2F { x: bay_rect.l + 9.0, y: bay_rect.t },
-                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.t },
-                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b },
-                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
-                ];
-                if let Some(bg_geo) = create_polygon_geo(factory, &bay_pts) {
-                    brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
-                    rt.FillGeometry(&bg_geo, brush, None);
-                    if let Some(sp) = sheen_p {
-                        if let Ok(layer) = rt.CreateLayer(None) {
-                            push_geo_layer(rt, &layer, bay_rect, &bg_geo, 1.0);
-                            draw_sheen_105(rt, bay_rect, sp, 0.28);
-                            rt.PopLayer();
-                        }
-                    }
-                }
-
-                // 10px static hazard strip on right edge
-                let hz_rect = RectF::new(rect.r - 10.0, rect.t, rect.r, rect.b);
-                draw_hazard_stripes(factory, rt, brush, hz_rect, tone, false);
-
-                // Count + chevron inside dark bay
-                let cw: Vec<u16> = count_str.encode_utf16().collect();
-                brush.SetColor(&color_hex(count_rgb, 1.0));
-                rt.DrawText(
-                    &cw,
-                    &self.fmt_standby_h_count,
-                    &D2D_RECT_F {
-                        left: bay_rect.l + 9.0,
-                        top: bay_rect.t,
-                        right: bay_rect.r - 24.0,
-                        bottom: bay_rect.b,
-                    },
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                let dy = if self.config.dock_edge == DockEdge::Top {
-                    chev_shift * 1.0
-                } else {
-                    -chev_shift * 1.0
-                };
-                let ch_w: Vec<u16> = self.config.dock_edge.open_chevron().encode_utf16().collect();
-                brush.SetColor(&color_hex(COL_PAPER, 1.0));
-                rt.DrawText(
-                    &ch_w,
-                    &self.fmt_chevron_sm,
-                    &D2D_RECT_F {
-                        left: bay_rect.r - 24.0,
-                        top: bay_rect.t + dy,
-                        right: bay_rect.r - 11.0,
-                        bottom: bay_rect.b + dy,
-                    },
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-
-                // Left label area
-                let main_t = if self.config.dock_edge == DockEdge::Bottom {
-                    rect.t + 3.0
-                } else {
-                    rect.t
-                };
-                let main_b = if self.config.dock_edge == DockEdge::Top {
-                    rect.b - 3.0
-                } else {
-                    rect.b
-                };
-                let dot_y = (main_t + main_b) * 0.5 - 3.0;
-                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: rect.l + 9.0,
-                        top: dot_y,
-                        right: rect.l + 15.0,
-                        bottom: dot_y + 6.0,
-                    },
-                    brush,
-                );
-                let label = match tone {
-                    ShellTone::Caution => "CAUTION // 待审批",
-                    ShellTone::Unread => "UNREAD // 新完成",
-                    ShellTone::Standby => "STANDBY // 待机",
-                };
-                let lw: Vec<u16> = label.encode_utf16().collect();
-                brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
-                rt.DrawText(
-                    &lw,
-                    &self.fmt_mono_kicker,
-                    &D2D_RECT_F {
-                        left: rect.l + 20.0,
-                        top: main_t,
-                        right: bay_rect.l - 2.0,
-                        bottom: main_b,
-                    },
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            } else {
-                // Vertical standby (30x118)
-                let is_left = self.config.dock_edge == DockEdge::Left;
-                let rail = if is_left {
-                    RectF::new(rect.r - 3.0, rect.t, rect.r, rect.b)
-                } else {
-                    RectF::new(rect.l, rect.t, rect.l + 3.0, rect.b)
-                };
-                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
-                rt.FillRectangle(&rail.to_d2d(), brush);
-
-                // 14px hazard header
-                let hz_rect = RectF::new(rect.l, rect.t, rect.r, rect.t + 14.0);
-                draw_hazard_stripes(factory, rt, brush, hz_rect, tone, is_left);
-
-                // 46px beveled dark count bay
-                let bay_rect = RectF::new(rect.l, rect.t + 14.0, rect.r, rect.t + 60.0);
-                let bay_pts = [
-                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.t },
-                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.t },
-                    D2D_POINT_2F { x: bay_rect.r, y: bay_rect.b - 7.0 },
-                    D2D_POINT_2F { x: bay_rect.l, y: bay_rect.b },
-                ];
-                if let Some(bg_geo) = create_polygon_geo(factory, &bay_pts) {
-                    brush.SetColor(&color_hex(COL_GRAPHITE, 1.0));
-                    rt.FillGeometry(&bg_geo, brush, None);
-                    if let Some(sp) = sheen_p {
-                        if let Ok(layer) = rt.CreateLayer(None) {
-                            push_geo_layer(rt, &layer, bay_rect, &bg_geo, 1.0);
-                            draw_sheen_105(rt, bay_rect, sp, 0.28);
-                            rt.PopLayer();
-                        }
-                    }
-                }
-                let dot_x = (rect.l + rect.r) * 0.5 - 3.0;
-                brush.SetColor(&color_hex(tone.signal_rgb(), 1.0));
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: dot_x,
-                        top: bay_rect.t + 10.0,
-                        right: dot_x + 6.0,
-                        bottom: bay_rect.t + 16.0,
-                    },
-                    brush,
-                );
-                let cw: Vec<u16> = count_str.encode_utf16().collect();
-                brush.SetColor(&color_hex(count_rgb, 1.0));
-                rt.DrawText(
-                    &cw,
-                    &self.fmt_standby_v_count,
-                    &D2D_RECT_F {
-                        left: bay_rect.l,
-                        top: bay_rect.t + 19.0,
-                        right: bay_rect.r,
-                        bottom: bay_rect.b - 5.0,
-                    },
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-
-                // Bottom code + chevron
-                let pad_l = if is_left { 0.0 } else { 3.0 };
-                let pad_r = if is_left { 3.0 } else { 0.0 };
-                let code_v = match tone {
-                    ShellTone::Caution => "CAU",
-                    ShellTone::Unread => "NEW",
-                    ShellTone::Standby => "RDY",
-                };
-                let cvw: Vec<u16> = code_v.encode_utf16().collect();
-                brush.SetColor(&color_hex(tone.signal_text_rgb(), 1.0));
-                rt.DrawText(
-                    &cvw,
-                    &self.fmt_standby_code,
-                    &D2D_RECT_F {
-                        left: rect.l + pad_l,
-                        top: bay_rect.b + 6.0,
-                        right: rect.r - pad_r,
-                        bottom: bay_rect.b + 22.0,
-                    },
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                let dx = if is_left {
-                    chev_shift * 2.0
-                } else {
-                    -chev_shift * 2.0
-                };
-                let chw: Vec<u16> = self.config.dock_edge.open_chevron().encode_utf16().collect();
-                brush.SetColor(&color_hex(COL_TEXT, 1.0));
-                rt.DrawText(
-                    &chw,
-                    &self.fmt_chevron,
-                    &D2D_RECT_F {
-                        left: rect.l + pad_l + dx,
-                        top: rect.b - 28.0,
-                        right: rect.r - pad_r + dx,
-                        bottom: rect.b - 6.0,
-                    },
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
+            draw_standby_content(
+                factory,
+                rt,
+                brush,
+                &fmts,
+                rect,
+                self.config.dock_edge,
+                unread,
+                tone,
+                rail_thick,
+                chev_shift,
+                sheen_p,
+            );
             if clip_r.is_some() {
                 rt.PopAxisAlignedClip();
             }
@@ -4232,50 +5045,67 @@ impl AppState {
             );
 
             let exp_label = format!("展开全部 ({}) ▸", items.len());
-            let (read_btn_r, exp_btn_r) = if is_left {
-                (
-                    RectF::new(act_rect.r - 64.0, act_rect.t + 4.0, act_rect.r - 11.0, act_rect.b - 4.0),
-                    RectF::new(act_rect.l + 8.0, act_rect.t + 4.0, act_rect.l + 114.0, act_rect.b - 4.0),
-                )
-            } else {
-                (
-                    RectF::new(act_rect.l + 11.0, act_rect.t + 4.0, act_rect.l + 64.0, act_rect.b - 4.0),
-                    RectF::new(act_rect.r - 114.0, act_rect.t + 4.0, act_rect.r - 8.0, act_rect.b - 4.0),
-                )
-            };
+            let (read_btn_r, exp_btn_r, div_x) = compute_peek_action_rects(act_rect, is_left);
             self.peek_read_hit = to_hit(read_btn_r);
             self.peek_expand_hit = to_hit(exp_btn_r);
 
-            let read_hov = self.pointer_inside_shell && self.peek_read_hit.contains(self.hover_x, self.hover_y);
-            if read_hov {
-                brush.SetColor(&color_hex(COL_INK, 1.0));
-                rt.FillRectangle(&read_btn_r.to_d2d(), brush);
-            }
-            let rbw: Vec<u16> = "✓ 已读".encode_utf16().collect();
-            brush.SetColor(&color_hex(if read_hov { COL_PAPER } else { COL_TEXT }, 1.0));
-            rt.DrawText(
-                &rbw,
-                &self.fmt_mono_btn,
-                &read_btn_r.to_d2d(),
+            // 1px vertical center divider drawn before wipes so dark hover overtakes it cleanly
+            brush.SetColor(&color_hex(COL_HAIRLINE_SOFT, 1.0));
+            rt.FillRectangle(
+                &D2D_RECT_F {
+                    left: div_x - 0.5,
+                    top: act_rect.t + 1.0,
+                    right: div_x + 0.5,
+                    bottom: act_rect.b,
+                },
                 brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
             );
 
-            let exp_hov = self.pointer_inside_shell && self.peek_expand_hit.contains(self.hover_x, self.hover_y);
-            if exp_hov {
-                brush.SetColor(&color_hex(COL_INK, 1.0));
-                rt.FillRectangle(&exp_btn_r.to_d2d(), brush);
-            }
-            let ebw: Vec<u16> = exp_label.encode_utf16().collect();
-            brush.SetColor(&color_hex(if exp_hov { COL_YELLOW } else { tone.signal_text_rgb() }, 1.0));
-            rt.DrawText(
-                &ebw,
-                &self.fmt_mono_btn,
-                &exp_btn_r.to_d2d(),
+            let peek_hit_now = if self.pointer_inside_shell && !self.busy_lock {
+                self.hit_test_dip(self.hover_x, self.hover_y)
+            } else {
+                HitTarget::None
+            };
+            let read_hov_e = if self.reduced_motion {
+                if peek_hit_now == HitTarget::PeekRead { 1.0 } else { 0.0 }
+            } else {
+                EASE_EMPH.eval(self.peek_read_hover_t)
+            };
+            let exp_hov_e = if self.reduced_motion {
+                if peek_hit_now == HitTarget::PeekExpand { 1.0 } else { 0.0 }
+            } else {
+                EASE_EMPH.eval(self.peek_expand_hover_t)
+            };
+
+            draw_dark_wipe_rect_button(
+                rt,
                 brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
+                &self.fmt_mono_btn,
+                read_btn_r,
+                "✓ 已读",
+                read_hov_e,
+                COL_TEXT,
+                COL_PAPER,
+                COL_INK,
+                1.0,
+            );
+
+            let exp_hover_fg = match tone {
+                ShellTone::Caution => COL_YELLOW,
+                ShellTone::Unread => COL_BLUE_BRIGHT,
+                ShellTone::Standby => COL_PAPER,
+            };
+            draw_dark_wipe_rect_button(
+                rt,
+                brush,
+                &self.fmt_mono_btn,
+                exp_btn_r,
+                &exp_label,
+                exp_hov_e,
+                tone.signal_text_rgb(),
+                exp_hover_fg,
+                COL_INK,
+                1.0,
             );
 
             // Overlay confirmation ribbon on peek actions bar
@@ -5162,49 +5992,42 @@ impl AppState {
                             draw_reticles_4corner(rt, brush, main_r, 7.0, 1.5, rscale, rop, COL_INK);
                         }
 
-                        // .card-foot: dashed top rule + micro ticks + CMD/LOG + ✓ 已读 / ↺ 未读
+                        // .card-foot: dashed top rule + conversation id + dark-wipe ✓ 已读 / ↺ 未读
                         let foot_r = RectF::new(row_l, foot_top, row_r, c_inner.b - 4.0);
                         brush.SetColor(&color_hex(COL_INK, 0.16 * op));
                         draw_dashed_hline(rt, brush, foot_r.l, foot_r.r, foot_r.t, 3.0, 2.0);
-                        let ticks_lbl = if is_approval { "CMD" } else { "LOG" };
                         let toggle_lbl = if item.read { "↺ 未读" } else { "✓ 已读" };
                         let toggle_r = if is_left {
                             RectF::new(foot_r.l, foot_r.t + 3.0, foot_r.l + 48.0, foot_r.b)
                         } else {
                             RectF::new(foot_r.r - 48.0, foot_r.t + 3.0, foot_r.r, foot_r.b)
                         };
-                        let toggle_hov = self.pointer_inside_shell
+                        let toggle_hov_now = self.pointer_inside_shell
+                            && !self.busy_lock
                             && to_hit(toggle_r).contains(self.hover_x, self.hover_y);
-                        if toggle_hov {
-                            brush.SetColor(&color_hex(COL_INK, op));
-                            rt.FillRectangle(&toggle_r.to_d2d(), brush);
-                        }
-                        let tglw: Vec<u16> = toggle_lbl.encode_utf16().collect();
-                        brush.SetColor(&color_hex(if toggle_hov { COL_PAPER } else { COL_META }, op));
-                        rt.DrawText(
-                            &tglw,
-                            &self.fmt_mono_kicker_c,
-                            &toggle_r.to_d2d(),
+                        let toggle_hov_e = if self.reduced_motion {
+                            if toggle_hov_now { 1.0 } else { 0.0 }
+                        } else {
+                            EASE_EMPH.eval(anim.toggle_read_hover_t)
+                        };
+                        brush.SetColor(&color_hex(COL_INK, lerp(0.20, 1.0, toggle_hov_e) * op));
+                        rt.DrawRectangle(&toggle_r.inset(0.5, 0.5).to_d2d(), brush, 1.0, None);
+                        draw_dark_wipe_rect_button(
+                            rt,
                             brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
+                            &self.fmt_mono_kicker_c,
+                            toggle_r,
+                            toggle_lbl,
+                            toggle_hov_e,
+                            lerp_rgb(COL_TEXT, COL_META, read_t),
+                            COL_PAPER,
+                            COL_INK,
+                            op,
                         );
 
-                        let tick_y = (foot_r.t + foot_r.b) * 0.5;
-                        let tick_x = if is_left { foot_r.r - 15.0 } else { foot_r.l };
-                        brush.SetColor(&color_hex(0x667077, op));
-                        for i in 0..4 {
-                            rt.FillRectangle(
-                                &D2D_RECT_F {
-                                    left: tick_x + i as f32 * 4.0,
-                                    top: tick_y - 2.0,
-                                    right: tick_x + i as f32 * 4.0 + 1.0,
-                                    bottom: tick_y + 2.0,
-                                },
-                                brush,
-                            );
-                        }
-                        let klw: Vec<u16> = ticks_lbl.encode_utf16().collect();
+                        let conv_lbl = format_card_foot_conv_label(item.conversation_id.as_deref());
+                        let klw: Vec<u16> = conv_lbl.encode_utf16().collect();
+                        brush.SetColor(&color_hex(lerp_rgb(COL_META, 0x717A80, read_t), op));
                         if is_left {
                             rt.DrawText(
                                 &klw,
@@ -5212,7 +6035,7 @@ impl AppState {
                                 &D2D_RECT_F {
                                     left: toggle_r.r + 4.0,
                                     top: foot_r.t + 3.0,
-                                    right: tick_x - 4.0,
+                                    right: foot_r.r,
                                     bottom: foot_r.b,
                                 },
                                 brush,
@@ -5224,7 +6047,7 @@ impl AppState {
                                 &klw,
                                 &self.fmt_mono_kicker,
                                 &D2D_RECT_F {
-                                    left: tick_x + 19.0,
+                                    left: foot_r.l,
                                     top: foot_r.t + 3.0,
                                     right: toggle_r.l - 4.0,
                                     bottom: foot_r.b,
@@ -5608,6 +6431,12 @@ impl AppState {
         }
     }
 
+    fn set_drag_style(&mut self, style: DragStyle) {
+        self.config.drag_style = style;
+        self.drag.set_style(style);
+        save_config(&self.config);
+    }
+
     fn show_context_menu(&mut self) {
         self.menu_open = true;
         unsafe {
@@ -5631,6 +6460,23 @@ impl AppState {
             add_dock(CMD_DOCK_LEFT, w!("停靠：← 贴左"), DockEdge::Left);
             add_dock(CMD_DOCK_TOP, w!("停靠：↑ 贴上"), DockEdge::Top);
             add_dock(CMD_DOCK_BOTTOM, w!("停靠：↓ 贴下"), DockEdge::Bottom);
+            if let Ok(hdrag_menu) = CreatePopupMenu() {
+                let add_style = |id: usize, label: PCWSTR, style: DragStyle| {
+                    let flags = MF_STRING
+                        | if self.config.drag_style == style {
+                            MF_CHECKED
+                        } else {
+                            MF_UNCHECKED
+                        };
+                    let _ = AppendMenuW(hdrag_menu, flags, id, label);
+                };
+                add_style(CMD_DRAG_STYLE_MORPH, w!("真态换向舱 (A)"), DragStyle::Morph);
+                add_style(CMD_DRAG_STYLE_PLATEN, w!("八角环轨靴 (B)"), DragStyle::Platen);
+                add_style(CMD_DRAG_STYLE_BEACON, w!("矢量实景舱 (C)"), DragStyle::Beacon);
+                if AppendMenuW(hmenu, MF_POPUP, hdrag_menu.0 as usize, w!("拖曳动效")).is_err() {
+                    let _ = DestroyMenu(hdrag_menu);
+                }
+            }
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
             let add_dwell = |id: usize, label: PCWSTR, val: u32| {
@@ -5703,6 +6549,9 @@ impl AppState {
                 CMD_DOCK_LEFT => self.set_dock_edge(DockEdge::Left),
                 CMD_DOCK_TOP => self.set_dock_edge(DockEdge::Top),
                 CMD_DOCK_BOTTOM => self.set_dock_edge(DockEdge::Bottom),
+                CMD_DRAG_STYLE_MORPH => self.set_drag_style(DragStyle::Morph),
+                CMD_DRAG_STYLE_PLATEN => self.set_drag_style(DragStyle::Platen),
+                CMD_DRAG_STYLE_BEACON => self.set_drag_style(DragStyle::Beacon),
                 CMD_DWELL_320 => {
                     self.config.top_dwell_ms = 320;
                     save_config(&self.config);
@@ -5826,15 +6675,19 @@ unsafe fn wnd_proc_inner(
         WM_SETCURSOR => {
             if !ptr.is_null() {
                 let state = &*ptr;
-                let hit = if state.pointer_inside_shell {
-                    state.hit_test_dip(state.hover_x, state.hover_y)
+                let cur_id = if state.drag.is_active() {
+                    IDC_SIZEALL
                 } else {
-                    HitTarget::None
-                };
-                let cur_id = if matches!(hit, HitTarget::None) {
-                    IDC_ARROW
-                } else {
-                    IDC_HAND
+                    let hit = if state.pointer_inside_shell {
+                        state.hit_test_dip(state.hover_x, state.hover_y)
+                    } else {
+                        HitTarget::None
+                    };
+                    if matches!(hit, HitTarget::None) {
+                        IDC_ARROW
+                    } else {
+                        IDC_HAND
+                    }
                 };
                 if let Ok(cur) = LoadCursorW(None, cur_id) {
                     let _ = SetCursor(cur);
@@ -5846,6 +6699,39 @@ unsafe fn wnd_proc_inner(
         WM_MOUSEMOVE => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                if state.drag.is_pending() {
+                    let mut cur_pt = POINT::default();
+                    if GetCursorPos(&mut cur_pt).is_ok() && state.drag.crossed_threshold(cur_pt) {
+                        state.pressed_target = HitTarget::None;
+                        state.begin_active_drag(cur_pt);
+                        return LRESULT(0);
+                    }
+                } else if state.drag.is_active() {
+                    let mut cur_pt = POINT::default();
+                    if GetCursorPos(&mut cur_pt).is_ok() {
+                        state.drag.update_cursor(
+                            cur_pt,
+                            state.last_shell_rc,
+                            state.reduced_motion,
+                        );
+                        if state.reduced_motion {
+                            let items = state.visible_items();
+                            let unread = items.iter().filter(|i| !i.read).count();
+                            let tone = state.shell_tone(&items);
+                            state.drag.tick_and_render(
+                                hwnd,
+                                16.67,
+                                Instant::now(),
+                                true,
+                                unread,
+                                tone,
+                                state.config.top_dwell_ms,
+                            );
+                            state.render_and_present();
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 let px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 let scale = (state.eff_dpi / 96.0).max(1.0);
@@ -5960,6 +6846,19 @@ unsafe fn wnd_proc_inner(
                     if t == HitTarget::Silent {
                         state.dwell_start = None;
                     }
+                    if matches!(t, HitTarget::Silent | HitTarget::Standby) {
+                        let mut down_pt = POINT::default();
+                        if GetCursorPos(&mut down_pt).is_ok() {
+                            state.drag.begin_pending(
+                                down_pt,
+                                state.last_shell_rc,
+                                &state.current_monitor,
+                                state.eff_dpi,
+                                state.config.dock_edge,
+                                state.config.dock_offset_dip,
+                            );
+                        }
+                    }
                     state.pressed_target = t;
                     t
                 };
@@ -5973,6 +6872,29 @@ unsafe fn wnd_proc_inner(
             if !ptr.is_null() {
                 let pressed = (*ptr).pressed_target;
                 (*ptr).pressed_target = HitTarget::None;
+
+                if (*ptr).drag.is_active() {
+                    let mut cur_pt = POINT::default();
+                    if GetCursorPos(&mut cur_pt).is_ok() {
+                        let last_shell_rc = (*ptr).last_shell_rc;
+                        let reduced_motion = (*ptr).reduced_motion;
+                        (*ptr)
+                            .drag
+                            .update_cursor(cur_pt, last_shell_rc, reduced_motion);
+                    }
+                    // Commit BEFORE ReleaseCapture because ReleaseCapture synchronously
+                    // dispatches WM_CAPTURECHANGED, which would otherwise cancel the drag.
+                    let commit = (*ptr).drag.commit();
+                    let _ = ReleaseCapture();
+                    if let Some(commit) = commit {
+                        (*ptr).apply_drag_commit(commit);
+                    }
+                    return LRESULT(0);
+                }
+
+                if (*ptr).drag.is_pending() {
+                    (*ptr).drag.reset();
+                }
                 let _ = ReleaseCapture();
 
                 let state = &mut *ptr;
@@ -6049,13 +6971,42 @@ unsafe fn wnd_proc_inner(
         }
         WM_CAPTURECHANGED => {
             if !ptr.is_null() {
-                (*ptr).pressed_target = HitTarget::None;
+                let state = &mut *ptr;
+                state.pressed_target = HitTarget::None;
+                if state.drag.is_active() {
+                    state.cancel_active_drag();
+                } else if state.drag.is_pending() {
+                    state.drag.reset();
+                }
             }
             LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            if !ptr.is_null() {
+                if (*ptr).drag.is_active() {
+                    (*ptr).suppress_next_rbutton_up = true;
+                    (*ptr).pressed_target = HitTarget::None;
+                    (*ptr).cancel_active_drag();
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
+                if (*ptr).drag.is_pending() {
+                    (*ptr).suppress_next_rbutton_up = true;
+                    (*ptr).pressed_target = HitTarget::None;
+                    (*ptr).drag.reset();
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_RBUTTONUP => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                if state.suppress_next_rbutton_up {
+                    state.suppress_next_rbutton_up = false;
+                    return LRESULT(0);
+                }
                 let px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 let scale = (state.eff_dpi / 96.0).max(1.0);
@@ -6142,6 +7093,12 @@ unsafe fn wnd_proc_inner(
         }
         WM_KEYDOWN => {
             if !ptr.is_null() && wparam.0 == VK_ESCAPE.0 as usize {
+                if (*ptr).drag.is_active() {
+                    (*ptr).pressed_target = HitTarget::None;
+                    (*ptr).cancel_active_drag();
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
                 let state = &mut *ptr;
                 if state.view == ViewState::Expanded && !state.busy_lock {
                     state.collapse_to_rest();
@@ -6168,6 +7125,9 @@ unsafe fn wnd_proc_inner(
         WM_DPICHANGED => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                if state.in_render || state.drag.is_active() {
+                    return LRESULT(0);
+                }
                 state.refresh_monitor();
                 state.render_and_present();
             }
@@ -6175,19 +7135,30 @@ unsafe fn wnd_proc_inner(
         }
         WM_TIMER => {
             if !ptr.is_null() {
-                let state = &mut *ptr;
                 match wparam.0 {
-                    TIMER_ANIM => state.tick_animations(),
+                    TIMER_ANIM => {
+                        let need_release = (*ptr).tick_animations();
+                        if need_release {
+                            let _ = ReleaseCapture();
+                        }
+                    }
                     TIMER_HIDE_TOAST => {
                         let _ = KillTimer(hwnd, TIMER_HIDE_TOAST);
+                        let state = &mut *ptr;
                         state.toast_text = None;
                         state.render_and_present();
                     }
                     TIMER_DISPLAY_CHANGE => {
                         let _ = KillTimer(hwnd, TIMER_DISPLAY_CHANGE);
-                        state.handle_display_change();
+                        if (*ptr).drag.is_active() {
+                            (*ptr).pressed_target = HitTarget::None;
+                            (*ptr).cancel_active_drag();
+                            let _ = ReleaseCapture();
+                        }
+                        (*ptr).handle_display_change();
                     }
                     TIMER_REFRESH_TIME => {
+                        let state = &mut *ptr;
                         if matches!(state.view, ViewState::Peek | ViewState::Expanded) {
                             state.render_and_present();
                         }
@@ -6208,6 +7179,13 @@ unsafe fn wnd_proc_inner(
                     .cloned();
                 state.known_visible_keys = items.iter().map(|i| i.key.clone()).collect();
                 state.sync_card_anims(&items);
+
+                if state.drag.is_active() {
+                    if let Some(newest) = new_unread {
+                        state.peek_item_key = Some(newest.key.clone());
+                    }
+                    return LRESULT(0);
+                }
 
                 if let Some(newest) = new_unread {
                     let prev_unread = items.iter().filter(|i| !i.read).count().saturating_sub(1);
@@ -6235,6 +7213,7 @@ unsafe fn wnd_proc_inner(
                     {
                         state.collapse_standby_to_silent();
                     } else {
+                        state.sync_anim_timer();
                         state.render_and_present();
                     }
                 }
@@ -6243,6 +7222,9 @@ unsafe fn wnd_proc_inner(
         }
         WM_APP_SHOW_WINDOW => {
             if !ptr.is_null() {
+                if (*ptr).drag.is_active() {
+                    return LRESULT(0);
+                }
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 (*ptr).transition_to(ViewState::Expanded, false, true, None);
             }
@@ -6358,6 +7340,7 @@ pub fn run(
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr as isize);
 
         (*raw_ptr).render_and_present();
+        (*raw_ptr).sync_anim_timer();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(hwnd, TIMER_REFRESH_TIME, 30_000, None);
 
@@ -6413,5 +7396,47 @@ mod tests {
         assert!(click_targets_match(HitTarget::Standby, HitTarget::Silent));
         assert!(click_targets_match(HitTarget::ExpHeader, HitTarget::ExpHeader));
         assert!(!click_targets_match(HitTarget::PeekBody, HitTarget::PeekClose));
+    }
+
+    #[test]
+    fn peek_action_rects_split_full_bar_and_mirror_on_left() {
+        let act = RectF::new(10.0, 100.0, 286.0, 128.0);
+
+        let (read_r, exp_r, div_x) = compute_peek_action_rects(act, false);
+        assert_eq!(div_x, 148.0);
+        assert_eq!(read_r.l, 10.0);
+        assert_eq!(read_r.r, 148.0);
+        assert_eq!(exp_r.l, 148.0);
+        assert_eq!(exp_r.r, 286.0);
+        assert_eq!(read_r.t, 101.0);
+        assert_eq!(read_r.b, 128.0);
+        assert_eq!(exp_r.t, 101.0);
+        assert_eq!(exp_r.b, 128.0);
+
+        let (read_l, exp_l, div_xl) = compute_peek_action_rects(act, true);
+        assert_eq!(div_xl, 148.0);
+        assert_eq!(exp_l.l, 10.0);
+        assert_eq!(exp_l.r, 148.0);
+        assert_eq!(read_l.l, 148.0);
+        assert_eq!(read_l.r, 286.0);
+        assert_eq!(read_l.t, 101.0);
+        assert_eq!(read_l.b, 128.0);
+    }
+
+    #[test]
+    fn card_foot_conv_label_formats_uuid_short_and_fallback() {
+        assert_eq!(
+            format_card_foot_conv_label(Some("b48cb430-3f39-4123-9e7f-20412423d95e")),
+            "/c/b48cb430"
+        );
+        assert_eq!(format_card_foot_conv_label(Some("8f3a1c2e")), "/c/8f3a1c2e");
+        assert_eq!(format_card_foot_conv_label(Some("conv-b")), "/c/conv-b");
+        assert_eq!(
+            format_card_foot_conv_label(Some("abcdef0123456789")),
+            "/c/abcdef01"
+        );
+        assert_eq!(format_card_foot_conv_label(Some("   ")), "/c/--");
+        assert_eq!(format_card_foot_conv_label(Some("")), "/c/--");
+        assert_eq!(format_card_foot_conv_label(None), "/c/--");
     }
 }

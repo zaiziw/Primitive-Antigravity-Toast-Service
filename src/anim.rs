@@ -78,6 +78,7 @@ pub const EASE_EMPH: CubicBezier = CubicBezier::new(0.2, 0.8, 0.2, 1.0);
 pub const EASE_OVERLAY: CubicBezier = CubicBezier::new(0.22, 1.0, 0.36, 1.0);
 pub const EASE_SHUTTER_OPEN: CubicBezier = CubicBezier::new(0.36, 0.04, 0.22, 1.0);
 pub const EASE_SHUTTER_CLOSE: CubicBezier = CubicBezier::new(0.55, 0.0, 0.35, 1.0);
+pub const EASE_OUT: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewState {
@@ -115,6 +116,22 @@ impl ShellTone {
         match self {
             ShellTone::Caution => 0xB58E00,
             ShellTone::Unread | ShellTone::Standby => 0x262C33,
+        }
+    }
+
+    pub fn pulse_rgb(self) -> u32 {
+        match self {
+            ShellTone::Caution => 0xF1C644,
+            ShellTone::Unread => 0x0098DC,
+            ShellTone::Standby => 0x8C949A,
+        }
+    }
+
+    pub fn pulse_rim_rgb(self) -> u32 {
+        match self {
+            ShellTone::Caution => 0xFFD802,
+            ShellTone::Unread => 0x0098DC,
+            ShellTone::Standby => 0x8C949A,
         }
     }
 
@@ -192,6 +209,85 @@ pub fn inner_chamfer(outer_cut: f32, b_dip: f32) -> f32 {
     } else {
         (outer_cut - (2.0 - std::f32::consts::SQRT_2) * b_dip).max(0.0)
     }
+}
+
+/// Exact outer 45° chamfer offset so a parallel contour at perpendicular distance `outset`
+/// stays equidistant from the shell border along both straight edges and the diagonal bevel.
+pub fn outer_chamfer_offset(outer_cut: f32, outset: f32) -> f32 {
+    if outer_cut <= 0.0 {
+        0.0
+    } else {
+        outer_cut + (2.0 - std::f32::consts::SQRT_2) * outset.max(0.0)
+    }
+}
+
+pub const PEEK_PULSE_SETTLE_DELAY_MS: f32 = 500.0;
+pub const STANDBY_PULSE_SETTLE_DELAY_MS: f32 = 600.0;
+pub const OUTLINE_PULSE_WAVE_MS: f32 = 820.0;
+pub const OUTLINE_PULSE_PERIOD_MS: f32 = 1200.0; // 820ms ease-out wave + 380ms beat pause
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutlinePulseProfile {
+    pub settle_delay_ms: f32,
+    pub start_outset_dip: f32,
+    pub max_outset_dip: f32,
+    pub start_stroke_dip: f32,
+    pub end_stroke_dip: f32,
+}
+
+pub const PEEK_PULSE_PROFILE: OutlinePulseProfile = OutlinePulseProfile {
+    settle_delay_ms: PEEK_PULSE_SETTLE_DELAY_MS,
+    start_outset_dip: 0.6,
+    max_outset_dip: 16.5,
+    start_stroke_dip: 2.4,
+    end_stroke_dip: 1.2,
+};
+
+pub const STANDBY_PULSE_PROFILE: OutlinePulseProfile = OutlinePulseProfile {
+    settle_delay_ms: STANDBY_PULSE_SETTLE_DELAY_MS,
+    start_outset_dip: 0.6,
+    max_outset_dip: 13.0,
+    start_stroke_dip: 2.2,
+    end_stroke_dip: 1.1,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutlinePulseSample {
+    pub outset_dip: f32,
+    pub stroke_dip: f32,
+    pub alpha: f32,
+    /// 0.0..=1.0 intensity for flashing the stationary outer shell border at wave onset.
+    pub rim_boost: f32,
+}
+
+/// Sample the cyclic AK/UI-style outward outline pulse (`ak-radio` / `ak-outline-fade`).
+/// Returns `None` during the initial `settle_delay_ms` pause and during each inter-wave rest beat.
+pub fn sample_outline_pulse(
+    elapsed_ms: f32,
+    profile: OutlinePulseProfile,
+) -> Option<OutlinePulseSample> {
+    let active_ms = elapsed_ms - profile.settle_delay_ms.max(0.0);
+    if active_ms < 0.0 {
+        return None;
+    }
+    let cycle_ms = active_ms.rem_euclid(OUTLINE_PULSE_PERIOD_MS);
+    if cycle_ms >= OUTLINE_PULSE_WAVE_MS {
+        return None;
+    }
+    let raw_t = (cycle_ms / OUTLINE_PULSE_WAVE_MS).clamp(0.0, 1.0);
+    let p = EASE_OUT.eval(raw_t);
+    let alpha = (1.0 - p) * 0.92;
+    let rim_boost = if raw_t < 0.45 {
+        (1.0 - EASE_OUT.eval((raw_t / 0.45).clamp(0.0, 1.0))).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some(OutlinePulseSample {
+        outset_dip: lerp(profile.start_outset_dip, profile.max_outset_dip, p),
+        stroke_dip: lerp(profile.start_stroke_dip, profile.end_stroke_dip, p),
+        alpha,
+        rim_boost,
+    })
 }
 
 /// (left, top, right, bottom) border insets; 0.0 on the docked wall.
@@ -429,6 +525,7 @@ mod tests {
             EASE_OVERLAY,
             EASE_SHUTTER_OPEN,
             EASE_SHUTTER_CLOSE,
+            EASE_OUT,
         ] {
             assert_eq!(curve.eval(0.0), 0.0);
             assert_eq!(curve.eval(1.0), 1.0);
@@ -453,6 +550,59 @@ mod tests {
         assert!((c14 - 12.828).abs() < 0.05, "got {c14}");
         assert!((c8 - 6.828).abs() < 0.05, "got {c8}");
         assert_eq!(inner_chamfer(0.0, 2.0), 0.0);
+    }
+
+    #[test]
+    fn outer_chamfer_offset_is_parallel_and_inverse_of_inner() {
+        assert_eq!(outer_chamfer_offset(0.0, 10.0), 0.0);
+        let o14 = outer_chamfer_offset(14.0, 10.0);
+        assert!((o14 - 19.858).abs() < 0.05, "got {o14}");
+        let roundtrip = inner_chamfer(outer_chamfer_offset(14.0, 2.0), 2.0);
+        assert!((roundtrip - 14.0).abs() < 1e-4, "got {roundtrip}");
+    }
+
+    #[test]
+    fn outline_pulse_settle_wave_rest_and_wrap() {
+        assert!(sample_outline_pulse(0.0, PEEK_PULSE_PROFILE).is_none());
+        assert!(sample_outline_pulse(499.0, PEEK_PULSE_PROFILE).is_none());
+
+        let s0 = sample_outline_pulse(PEEK_PULSE_SETTLE_DELAY_MS, PEEK_PULSE_PROFILE)
+            .expect("launch sample after peek settle");
+        assert!((s0.outset_dip - PEEK_PULSE_PROFILE.start_outset_dip).abs() < 1e-3);
+        assert!((s0.stroke_dip - PEEK_PULSE_PROFILE.start_stroke_dip).abs() < 1e-3);
+        assert!((s0.alpha - 0.92).abs() < 1e-3);
+        assert!((s0.rim_boost - 1.0).abs() < 1e-3);
+
+        let mut prev_outset = s0.outset_dip;
+        let mut prev_alpha = s0.alpha;
+        let mut prev_stroke = s0.stroke_dip;
+        for step in 1..20 {
+            let t = PEEK_PULSE_SETTLE_DELAY_MS + OUTLINE_PULSE_WAVE_MS * (step as f32 / 20.0);
+            let s = sample_outline_pulse(t, PEEK_PULSE_PROFILE).expect("active wave sample");
+            assert!(s.outset_dip >= prev_outset - 1e-4);
+            assert!(s.alpha <= prev_alpha + 1e-4);
+            assert!(s.stroke_dip <= prev_stroke + 1e-4);
+            prev_outset = s.outset_dip;
+            prev_alpha = s.alpha;
+            prev_stroke = s.stroke_dip;
+        }
+
+        assert!(sample_outline_pulse(PEEK_PULSE_SETTLE_DELAY_MS + 900.0, PEEK_PULSE_PROFILE).is_none());
+        assert!(sample_outline_pulse(PEEK_PULSE_SETTLE_DELAY_MS + 1199.0, PEEK_PULSE_PROFILE).is_none());
+
+        let wrapped = sample_outline_pulse(
+            PEEK_PULSE_SETTLE_DELAY_MS + OUTLINE_PULSE_PERIOD_MS,
+            PEEK_PULSE_PROFILE,
+        )
+        .expect("wrapped launch");
+        assert!((wrapped.outset_dip - s0.outset_dip).abs() < 1e-3);
+        assert!((wrapped.alpha - s0.alpha).abs() < 1e-3);
+
+        assert!(sample_outline_pulse(STANDBY_PULSE_SETTLE_DELAY_MS - 1.0, STANDBY_PULSE_PROFILE).is_none());
+        let sb0 = sample_outline_pulse(STANDBY_PULSE_SETTLE_DELAY_MS, STANDBY_PULSE_PROFILE)
+            .expect("standby launch sample");
+        assert!((sb0.outset_dip - STANDBY_PULSE_PROFILE.start_outset_dip).abs() < 1e-3);
+        assert!((sb0.stroke_dip - STANDBY_PULSE_PROFILE.start_stroke_dip).abs() < 1e-3);
     }
 
     #[test]

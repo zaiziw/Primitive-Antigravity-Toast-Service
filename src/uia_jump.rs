@@ -1,5 +1,5 @@
 use crate::win_util::{
-    bring_window_to_foreground, list_antigravity_windows, sanitize_jump_query,
+    bring_window_to_foreground, get_window_title, list_antigravity_windows, sanitize_jump_query,
     select_antigravity_window, WindowCandidate,
 };
 use std::collections::HashSet;
@@ -15,15 +15,18 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
     IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationScrollItemPattern, IUIAutomationScrollPattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ButtonControlTypeId,
-    UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId,
-    UIA_GroupControlTypeId, UIA_HyperlinkControlTypeId, UIA_InvokePatternId,
-    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId,
-    UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
+    IUIAutomationValuePattern, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
+    TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsScrollItemPatternAvailablePropertyId,
+    UIA_IsScrollPatternAvailablePropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_ScrollItemPatternId,
+    UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TextPatternId,
+    UIA_ValuePatternId, UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -44,9 +47,27 @@ pub enum JumpOutcome {
     Tier1SidebarTitle { hwnd: isize, elapsed_ms: u128 },
     Tier1CollapsedGroupId { hwnd: isize, elapsed_ms: u128 },
     Tier1CollapsedGroupTitle { hwnd: isize, elapsed_ms: u128 },
+    Tier1CollapsedSidebarId { hwnd: isize, elapsed_ms: u128 },
+    Tier1CollapsedSidebarTitle { hwnd: isize, elapsed_ms: u128 },
     Tier2SearchPalette { hwnd: isize, elapsed_ms: u128 },
     FocusedOnly { hwnd: isize },
     WindowNotFound,
+}
+
+impl JumpOutcome {
+    fn jumped_hwnd(&self) -> Option<HWND> {
+        let raw = match *self {
+            JumpOutcome::Tier1SidebarId { hwnd, .. }
+            | JumpOutcome::Tier1SidebarTitle { hwnd, .. }
+            | JumpOutcome::Tier1CollapsedGroupId { hwnd, .. }
+            | JumpOutcome::Tier1CollapsedGroupTitle { hwnd, .. }
+            | JumpOutcome::Tier1CollapsedSidebarId { hwnd, .. }
+            | JumpOutcome::Tier1CollapsedSidebarTitle { hwnd, .. }
+            | JumpOutcome::Tier2SearchPalette { hwnd, .. } => hwnd,
+            JumpOutcome::FocusedOnly { .. } | JumpOutcome::WindowNotFound => return None,
+        };
+        Some(HWND(raw as *mut _))
+    }
 }
 
 impl fmt::Display for JumpOutcome {
@@ -71,6 +92,18 @@ impl fmt::Display for JumpOutcome {
                 write!(
                     f,
                     "Tier1CollapsedGroupTitle (hwnd=0x{hwnd:X}, elapsed={elapsed_ms}ms)"
+                )
+            }
+            JumpOutcome::Tier1CollapsedSidebarId { hwnd, elapsed_ms } => {
+                write!(
+                    f,
+                    "Tier1CollapsedSidebarId (hwnd=0x{hwnd:X}, elapsed={elapsed_ms}ms)"
+                )
+            }
+            JumpOutcome::Tier1CollapsedSidebarTitle { hwnd, elapsed_ms } => {
+                write!(
+                    f,
+                    "Tier1CollapsedSidebarTitle (hwnd=0x{hwnd:X}, elapsed={elapsed_ms}ms)"
                 )
             }
             JumpOutcome::Tier2SearchPalette { hwnd, elapsed_ms } => {
@@ -114,12 +147,16 @@ pub struct JumpTrace {
     pub tier1_ms: u128,
     pub tier15_ms: u128,
     pub tier15_groups_checked: u32,
+    pub tier18_sidebar_expanded: bool,
+    pub tier18_ms: u128,
     pub tier2_discover_ms: u128,
     pub tier2_open_ms: u128,
     pub tier2_poll_ms: u128,
     pub tier2_poll_iters: u32,
     pub palette_reused: bool,
     pub palette_via_focus: bool,
+    pub scrolled_to_bottom: bool,
+    pub post_scroll_ms: u128,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +196,38 @@ impl CollapseGroupGuard {
 }
 
 impl Drop for CollapseGroupGuard {
+    fn drop(&mut self) {
+        if self.should_collapse {
+            unsafe {
+                let _ = self.pattern.Collapse();
+            }
+        }
+    }
+}
+
+/// RAII guard that temporarily expands a collapsed left sidebar and guarantees it is
+/// collapsed back to its original state even on early return, error, or cancellation.
+struct ExpandSidebarGuard {
+    pattern: IUIAutomationExpandCollapsePattern,
+    should_collapse: bool,
+}
+
+impl ExpandSidebarGuard {
+    fn expand(pattern: IUIAutomationExpandCollapsePattern) -> Option<Self> {
+        unsafe {
+            if pattern.CurrentExpandCollapseState().ok()? != ExpandCollapseState_Collapsed {
+                return None;
+            }
+            pattern.Expand().ok()?;
+        }
+        Some(Self {
+            pattern,
+            should_collapse: true,
+        })
+    }
+}
+
+impl Drop for ExpandSidebarGuard {
     fn drop(&mut self) {
         if self.should_collapse {
             unsafe {
@@ -280,6 +349,99 @@ pub fn is_search_conversations_button_name(name: &str) -> bool {
         || norm.starts_with("搜索对话 (")
         || norm.starts_with("搜索对话（")
         || norm.starts_with("search conversations (")
+}
+
+/// Matches the left sidebar toggle button across zh-CN and English builds,
+/// while explicitly rejecting the right sidebar toggle ("显示/隐藏侧边栏").
+pub fn is_left_sidebar_toggle_name(name: &str) -> bool {
+    let norm = normalize_title_for_match(name);
+    let base = norm
+        .split(['(', '（'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    matches!(
+        base,
+        "显示/隐藏边栏"
+            | "展开边栏"
+            | "打开边栏"
+            | "show/hide sidebar"
+            | "toggle sidebar"
+            | "toggle left sidebar"
+            | "show sidebar"
+            | "open sidebar"
+    )
+}
+
+pub fn is_scroll_to_top_button_name(name: &str) -> bool {
+    let norm = normalize_title_for_match(name);
+    matches!(norm.as_str(), "滚动到顶部" | "回到顶部" | "scroll to top")
+}
+
+pub fn is_scroll_to_bottom_button_name(name: &str) -> bool {
+    let norm = normalize_title_for_match(name);
+    matches!(norm.as_str(), "滚动到底部" | "回到底部" | "scroll to bottom")
+}
+
+/// Identifies the **visible** scroll-to-bottom floating button inside Antigravity's chat pane.
+/// Excludes the scroll-to-top button (which reuses the `agy-scroll-bottom` class with `top-4`)
+/// and hidden buttons (`opacity-0` / `pointer-events-none`).
+pub fn is_scroll_to_bottom_button(class_name: &str, name: &str) -> bool {
+    let tokens: Vec<String> = class_name
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    if tokens
+        .iter()
+        .any(|t| t == "opacity-0" || t == "pointer-events-none")
+    {
+        return false;
+    }
+    if tokens.iter().any(|t| t == "top-4" || t.starts_with("top-"))
+        || is_scroll_to_top_button_name(name)
+    {
+        return false;
+    }
+    let has_scroll_cls = tokens.iter().any(|t| t == "agy-scroll-bottom");
+    let has_bottom_cls = tokens.iter().any(|t| t == "bottom-4");
+    (has_scroll_cls && (has_bottom_cls || is_scroll_to_bottom_button_name(name)))
+        || (is_agy_button_class(class_name) && is_scroll_to_bottom_button_name(name))
+}
+
+pub fn is_chat_scroll_container_class(class_name: &str) -> bool {
+    class_name.to_ascii_lowercase().contains("md-table-bleed")
+}
+
+/// Chromium reports `VerticalScrollPercent > 100.0` when already at bottom and `-1.0` when
+/// non-scrollable; only values strictly in `[0.0, 98.5)` indicate the viewport is above bottom.
+pub fn is_scroll_percent_above_bottom(v_scrollable: bool, v_pct: f64) -> bool {
+    v_scrollable && v_pct.is_finite() && (0.0..98.5).contains(&v_pct)
+}
+
+pub fn window_title_already_matches_hint(win_title: &str, hint: Option<&str>) -> bool {
+    let Some(raw_hint) = hint.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let norm_hint = normalize_title_for_match(raw_hint);
+    if norm_hint.is_empty() {
+        return false;
+    }
+    let stripped_app = win_title
+        .trim()
+        .strip_suffix(" - Antigravity")
+        .unwrap_or(win_title.trim());
+    let before_project = stripped_app
+        .split_once(" - ")
+        .map(|(head, _)| head)
+        .unwrap_or(stripped_app);
+    let (title_no_ellipsis, _) = strip_trailing_ellipsis(before_project);
+    let title_stem = normalize_title_for_match(title_no_ellipsis);
+    if title_stem.is_empty() {
+        return false;
+    }
+    title_stem == norm_hint
+        || (title_stem.chars().count() >= 6 && norm_hint.starts_with(&title_stem))
+        || (norm_hint.chars().count() >= 6 && title_stem.starts_with(&norm_hint))
 }
 
 /// Matches the accessible name / placeholder of Antigravity's search palette input
@@ -833,13 +995,11 @@ fn wait_for_search_palette(
             }
         }
 
-        // Secondary path (only after 420ms if Windows foreground lock prevented keyboard focus):
+        // Secondary path (only after 220ms if Windows foreground lock prevented keyboard focus):
         // locate a brand-new inner dialog Window that was not present before clicking the search button.
-        // Waiting until 420ms and throttling rescans to every 220ms keeps the lightweight
-        // GetFocusedElement() path responsive even when Antigravity is busy right after a switch.
-        let secondary_due = started.elapsed() >= Duration::from_millis(420)
+        let secondary_due = started.elapsed() >= Duration::from_millis(220)
             && last_secondary_scan
-                .map(|t| t.elapsed() >= Duration::from_millis(220))
+                .map(|t| t.elapsed() >= Duration::from_millis(150))
                 .unwrap_or(true);
         if secondary_due {
             last_secondary_scan = Some(Instant::now());
@@ -1002,6 +1162,7 @@ struct Tier1ScanResult {
     outcome: Option<JumpOutcome>,
     anchors: Vec<SidebarAnchor>,
     total_hyperlinks_seen: usize,
+    sidebar_conv_links_seen: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1548,6 +1709,7 @@ fn try_invoke_sidebar_fast(
             outcome: None,
             anchors: Vec::new(),
             total_hyperlinks_seen: 0,
+            sidebar_conv_links_seen: 0,
         };
     }
 
@@ -1563,6 +1725,7 @@ fn try_invoke_sidebar_fast(
             outcome: None,
             anchors: Vec::new(),
             total_hyperlinks_seen: 0,
+            sidebar_conv_links_seen: 0,
         };
     };
     // Always cache ValuePattern so we can both match `/c/<id>` and harvest `/?project=` anchors.
@@ -1572,12 +1735,14 @@ fn try_invoke_sidebar_fast(
             outcome: None,
             anchors: Vec::new(),
             total_hyperlinks_seen: 0,
+            sidebar_conv_links_seen: 0,
         };
     };
 
     let mut title_fallback: Option<(HWND, IUIAutomationInvokePattern)> = None;
     let mut anchors: Vec<SidebarAnchor> = Vec::new();
     let mut total_hyperlinks_seen: usize = 0;
+    let mut sidebar_conv_links_seen: usize = 0;
 
     for cand in windows {
         if cancel_check() {
@@ -1585,6 +1750,7 @@ fn try_invoke_sidebar_fast(
                 outcome: None,
                 anchors,
                 total_hyperlinks_seen,
+                sidebar_conv_links_seen,
             };
         }
         let Ok(root) = (unsafe { automation.ElementFromHandle(cand.hwnd) }) else {
@@ -1624,6 +1790,9 @@ fn try_invoke_sidebar_fast(
                     });
                     continue;
                 }
+                if extract_conversation_id_from_href(url).is_some() {
+                    sidebar_conv_links_seen += 1;
+                }
             }
 
             // Fast-path ID hit without reading CachedName.
@@ -1637,6 +1806,7 @@ fn try_invoke_sidebar_fast(
                             }),
                             anchors,
                             total_hyperlinks_seen,
+                            sidebar_conv_links_seen,
                         };
                     }
                     continue;
@@ -1674,6 +1844,7 @@ fn try_invoke_sidebar_fast(
                             }),
                             anchors,
                             total_hyperlinks_seen,
+                            sidebar_conv_links_seen,
                         };
                     }
                 }
@@ -1687,6 +1858,7 @@ fn try_invoke_sidebar_fast(
                                 }),
                                 anchors,
                                 total_hyperlinks_seen,
+                                sidebar_conv_links_seen,
                             };
                         }
                     } else if title_fallback.is_none() {
@@ -1714,6 +1886,7 @@ fn try_invoke_sidebar_fast(
                 }),
                 anchors,
                 total_hyperlinks_seen,
+                sidebar_conv_links_seen,
             };
         }
     }
@@ -1722,7 +1895,491 @@ fn try_invoke_sidebar_fast(
         outcome: None,
         anchors,
         total_hyperlinks_seen,
+        sidebar_conv_links_seen,
     }
+}
+
+/// Locates the left sidebar toggle button if and only if it is currently `Collapsed`.
+/// Rejects any candidate whose ancestor chain contains `"right-0"` (right sidebar guard).
+fn find_collapsed_left_sidebar_toggle(
+    automation: &IUIAutomation,
+    hwnd: HWND,
+) -> Option<IUIAutomationExpandCollapsePattern> {
+    let root = unsafe { automation.ElementFromHandle(hwnd) }.ok()?;
+    let btn_cond = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_ButtonControlTypeId.0),
+        )
+    }
+    .ok()?;
+    let ec_avail_cond = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_IsExpandCollapsePatternAvailablePropertyId,
+            &VARIANT::from(true),
+        )
+    }
+    .ok()?;
+    let cond = unsafe { automation.CreateAndCondition(&btn_cond, &ec_avail_cond) }.ok()?;
+    let cache_req = unsafe { automation.CreateCacheRequest() }.ok()?;
+    unsafe {
+        let _ = cache_req.AddProperty(UIA_ClassNamePropertyId);
+        let _ = cache_req.AddProperty(UIA_NamePropertyId);
+    }
+
+    let arr = unsafe { root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache_req) }.ok()?;
+    let walker = unsafe { automation.RawViewWalker() }.ok()?;
+    let len = unsafe { arr.Length() }.unwrap_or(0);
+
+    let mut preferred: Option<IUIAutomationExpandCollapsePattern> = None;
+    let mut fallback: Option<IUIAutomationExpandCollapsePattern> = None;
+
+    for idx in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(idx) }) else {
+            continue;
+        };
+        let class_name = unsafe { el.CachedClassName() }
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        if !is_agy_button_class(&class_name) {
+            continue;
+        }
+        let name = unsafe { el.CachedName() }
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        if !is_left_sidebar_toggle_name(&name) {
+            continue;
+        }
+
+        let mut is_right_sidebar = false;
+        let mut is_left_top = false;
+        let mut cur = el.clone();
+        for _ in 0..2 {
+            let Ok(parent) = (unsafe { walker.GetParentElement(&cur) }) else {
+                break;
+            };
+            let pcls = unsafe { parent.CurrentClassName() }
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            if pcls.contains("right-0") {
+                is_right_sidebar = true;
+                break;
+            }
+            if pcls.contains("left-0") && pcls.contains("top-0") {
+                is_left_top = true;
+            }
+            cur = parent;
+        }
+        if is_right_sidebar {
+            continue;
+        }
+
+        let Ok(ec_pat) = (unsafe {
+            el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        }) else {
+            continue;
+        };
+        let is_collapsed = unsafe { ec_pat.CurrentExpandCollapseState() }
+            .map(|s| s == ExpandCollapseState_Collapsed)
+            .unwrap_or(false);
+        if !is_collapsed {
+            continue;
+        }
+
+        if is_left_top {
+            preferred = Some(ec_pat);
+            break;
+        } else if fallback.is_none() {
+            fallback = Some(ec_pat);
+        }
+    }
+
+    preferred.or(fallback)
+}
+
+/// Tier-1.8 RAII jump path for when Antigravity's left sidebar is closed (which unmounts all
+/// `/c/<id>` hyperlinks after ~300ms). Temporarily expands the left sidebar, invokes the exact
+/// `/c/<id>` (or collapsed project group / title fallback) link, and collapses the sidebar back.
+#[allow(clippy::too_many_arguments)]
+fn try_invoke_via_collapsed_left_sidebar(
+    automation: &IUIAutomation,
+    windows: &[WindowCandidate],
+    best_hwnd: HWND,
+    target_id: Option<&str>,
+    target_hint: Option<&str>,
+    started: Instant,
+    cancel_check: &dyn Fn() -> bool,
+    trace: &mut JumpTrace,
+) -> Option<JumpOutcome> {
+    if target_id.is_none() && target_hint.is_none() {
+        return None;
+    }
+
+    let mut ordered: Vec<&WindowCandidate> = windows.iter().collect();
+    ordered.sort_by_key(|c| c.hwnd != best_hwnd);
+
+    for cand in ordered {
+        if cancel_check() {
+            return None;
+        }
+        let Some(ec_pat) = find_collapsed_left_sidebar_toggle(automation, cand.hwnd) else {
+            continue;
+        };
+
+        let _ = bring_window_to_foreground(cand.hwnd);
+        let Some(guard) = ExpandSidebarGuard::expand(ec_pat.clone()) else {
+            continue;
+        };
+        trace.tier18_sidebar_expanded = true;
+
+        let poll_started = Instant::now();
+        let mut mounted_since: Option<Instant> = None;
+        let mut last_anchors: Vec<SidebarAnchor> = Vec::new();
+
+        while poll_started.elapsed() < Duration::from_millis(750) {
+            if cancel_check() {
+                drop(guard);
+                return None;
+            }
+            let scan = try_invoke_sidebar_fast(
+                automation,
+                std::slice::from_ref(cand),
+                target_id,
+                target_hint,
+                started,
+                cancel_check,
+            );
+            if let Some(outcome) = scan.outcome {
+                thread::sleep(Duration::from_millis(40));
+                drop(guard);
+                let mapped = match outcome {
+                    JumpOutcome::Tier1SidebarId { hwnd, .. } => {
+                        JumpOutcome::Tier1CollapsedSidebarId {
+                            hwnd,
+                            elapsed_ms: started.elapsed().as_millis(),
+                        }
+                    }
+                    JumpOutcome::Tier1SidebarTitle { hwnd, .. } => {
+                        JumpOutcome::Tier1CollapsedSidebarTitle {
+                            hwnd,
+                            elapsed_ms: started.elapsed().as_millis(),
+                        }
+                    }
+                    other => other,
+                };
+                return Some(mapped);
+            }
+
+            if scan.sidebar_conv_links_seen > 0 || !scan.anchors.is_empty() {
+                last_anchors = scan.anchors;
+                let since = *mounted_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(80) {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        if !cancel_check() && !last_anchors.is_empty() {
+            if let Some(outcome) = try_invoke_via_collapsed_sidebar_groups(
+                automation,
+                &last_anchors,
+                cand.hwnd,
+                target_id,
+                target_hint,
+                started,
+                cancel_check,
+                trace,
+            ) {
+                thread::sleep(Duration::from_millis(20));
+                drop(guard);
+                return Some(outcome);
+            }
+        }
+
+        drop(guard);
+        let collapse_started = Instant::now();
+        while collapse_started.elapsed() < Duration::from_millis(150) {
+            if cancel_check() {
+                break;
+            }
+            let is_collapsed = unsafe { ec_pat.CurrentExpandCollapseState() }
+                .map(|s| s == ExpandCollapseState_Collapsed)
+                .unwrap_or(true);
+            if is_collapsed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    None
+}
+
+fn sleep_cancellable(total_ms: u64, cancel_check: &dyn Fn() -> bool) {
+    let started = Instant::now();
+    let total = Duration::from_millis(total_ms);
+    while started.elapsed() < total {
+        if cancel_check() {
+            return;
+        }
+        let rem = total.saturating_sub(started.elapsed());
+        thread::sleep(rem.min(Duration::from_millis(40)));
+    }
+}
+
+fn find_visible_scroll_to_bottom_button(
+    automation: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> Option<IUIAutomationInvokePattern> {
+    let btn_cond = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_ButtonControlTypeId.0),
+        )
+    }
+    .ok()?;
+    let cache_req = unsafe { automation.CreateCacheRequest() }.ok()?;
+    unsafe {
+        let _ = cache_req.AddProperty(UIA_ClassNamePropertyId);
+        let _ = cache_req.AddProperty(UIA_NamePropertyId);
+        let _ = cache_req.AddProperty(UIA_IsEnabledPropertyId);
+    }
+    let arr = unsafe { root.FindAllBuildCache(TreeScope_Descendants, &btn_cond, &cache_req) }.ok()?;
+    let len = unsafe { arr.Length() }.unwrap_or(0);
+    for idx in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(idx) }) else {
+            continue;
+        };
+        let is_enabled = unsafe { el.CachedIsEnabled() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+        if !is_enabled {
+            continue;
+        }
+        let class_name = unsafe { el.CachedClassName() }
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        let name = unsafe { el.CachedName() }
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        if !is_scroll_to_bottom_button(&class_name, &name) {
+            continue;
+        }
+        if let Ok(inv) =
+            unsafe { el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
+        {
+            return Some(inv);
+        }
+    }
+    None
+}
+
+fn find_chat_scroll_container(
+    automation: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> Option<(IUIAutomationElement, IUIAutomationScrollPattern)> {
+    let grp_cond = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_GroupControlTypeId.0),
+        )
+    }
+    .ok()?;
+    let scroll_avail = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_IsScrollPatternAvailablePropertyId,
+            &VARIANT::from(true),
+        )
+    }
+    .ok()?;
+    let cond = unsafe { automation.CreateAndCondition(&grp_cond, &scroll_avail) }.ok()?;
+    let cache_req = unsafe { automation.CreateCacheRequest() }.ok()?;
+    unsafe {
+        let _ = cache_req.AddProperty(UIA_ClassNamePropertyId);
+    }
+    let arr = unsafe { root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache_req) }.ok()?;
+    let len = unsafe { arr.Length() }.unwrap_or(0);
+    for idx in 0..len {
+        let Ok(el) = (unsafe { arr.GetElement(idx) }) else {
+            continue;
+        };
+        let class_name = unsafe { el.CachedClassName() }
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        if !is_chat_scroll_container_class(&class_name) {
+            continue;
+        }
+        if let Ok(sp) =
+            unsafe { el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) }
+        {
+            return Some((el, sp));
+        }
+    }
+    None
+}
+
+fn read_scroll_state(sp: &IUIAutomationScrollPattern) -> (bool, f64) {
+    let v_scrollable = unsafe { sp.CurrentVerticallyScrollable() }
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
+    let v_pct = unsafe { sp.CurrentVerticalScrollPercent() }.unwrap_or(-1.0);
+    (v_scrollable, v_pct)
+}
+
+fn scroll_chat_container_to_bottom(
+    automation: &IUIAutomation,
+    chat_scroll: &IUIAutomationElement,
+    sp: &IUIAutomationScrollPattern,
+    cancel_check: &dyn Fn() -> bool,
+) -> bool {
+    let mut did_scroll = false;
+
+    if let Ok(si_cond) = unsafe {
+        automation.CreatePropertyCondition(
+            UIA_IsScrollItemPatternAvailablePropertyId,
+            &VARIANT::from(true),
+        )
+    } {
+        if let Ok(arr) = unsafe { chat_scroll.FindAll(TreeScope_Descendants, &si_cond) } {
+            let len = unsafe { arr.Length() }.unwrap_or(0);
+            if len > 0 {
+                if let Ok(last) = unsafe { arr.GetElement(len - 1) } {
+                    if let Ok(sip) = unsafe {
+                        last.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(
+                            UIA_ScrollItemPatternId,
+                        )
+                    } {
+                        if unsafe { sip.ScrollIntoView().is_ok() } {
+                            did_scroll = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    sleep_cancellable(80, cancel_check);
+    if cancel_check() {
+        return did_scroll;
+    }
+
+    let (mut v_scrollable, mut v_pct) = read_scroll_state(sp);
+    for _ in 0..6 {
+        if cancel_check() || !is_scroll_percent_above_bottom(v_scrollable, v_pct) {
+            break;
+        }
+        let prev_pct = v_pct;
+        if unsafe {
+            sp.Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement)
+                .is_err()
+        } {
+            break;
+        }
+        did_scroll = true;
+        sleep_cancellable(35, cancel_check);
+        let next = read_scroll_state(sp);
+        v_scrollable = next.0;
+        v_pct = next.1;
+        if v_pct <= prev_pct + 0.1 {
+            break;
+        }
+    }
+
+    did_scroll
+}
+
+/// Ensures the target conversation's chat viewport is scrolled to the bottom after a jump.
+/// Uses the visible `滚动到底部` (`bottom-4`) button first, falling back to `ScrollItem::ScrollIntoView`
+/// on the last chat item and `Scroll(NoAmount, LargeIncrement)` (never `SetScrollPercent`, which is a
+/// no-op in Chromium on this container).
+fn ensure_conversation_scrolled_to_bottom(
+    automation: &IUIAutomation,
+    hwnd: HWND,
+    prev_win_title: &str,
+    target_hint: Option<&str>,
+    cancel_check: &dyn Fn() -> bool,
+    trace: &mut JumpTrace,
+) {
+    let started = Instant::now();
+
+    // Phase A: wait for route switch & initial message hydration.
+    if !prev_win_title.is_empty() && !window_title_already_matches_hint(prev_win_title, target_hint) {
+        let wait_started = Instant::now();
+        while wait_started.elapsed() < Duration::from_millis(800) {
+            if cancel_check() {
+                trace.post_scroll_ms = started.elapsed().as_millis();
+                return;
+            }
+            if get_window_title(hwnd) != prev_win_title {
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        sleep_cancellable(200, cancel_check);
+    } else {
+        sleep_cancellable(120, cancel_check);
+    }
+
+    if cancel_check() {
+        trace.post_scroll_ms = started.elapsed().as_millis();
+        return;
+    }
+
+    let Ok(root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
+        trace.post_scroll_ms = started.elapsed().as_millis();
+        return;
+    };
+
+    // Phase B: scroll to bottom + 1 confirmation/retry pass, bounded to 950ms.
+    let phase_b_started = Instant::now();
+    let mut actions_taken: u32 = 0;
+    let mut first_seen_at_bottom: Option<Instant> = None;
+
+    while phase_b_started.elapsed() < Duration::from_millis(950) && !cancel_check() {
+        if let Some(inv) = find_visible_scroll_to_bottom_button(automation, &root) {
+            if unsafe { inv.Invoke().is_ok() } {
+                trace.scrolled_to_bottom = true;
+                actions_taken += 1;
+                first_seen_at_bottom = None;
+                if actions_taken >= 2 {
+                    break;
+                }
+                sleep_cancellable(220, cancel_check);
+                continue;
+            }
+        }
+
+        if let Some((cs_el, sp)) = find_chat_scroll_container(automation, &root) {
+            let (v_scrollable, v_pct) = read_scroll_state(&sp);
+            if is_scroll_percent_above_bottom(v_scrollable, v_pct) {
+                if scroll_chat_container_to_bottom(automation, &cs_el, &sp, cancel_check) {
+                    trace.scrolled_to_bottom = true;
+                    actions_taken += 1;
+                    first_seen_at_bottom = None;
+                    if actions_taken >= 2 {
+                        break;
+                    }
+                    sleep_cancellable(180, cancel_check);
+                    continue;
+                }
+            } else {
+                if actions_taken > 0 {
+                    break;
+                }
+                let since = *first_seen_at_bottom.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(160) {
+                    break;
+                }
+            }
+        } else if actions_taken > 0 || phase_b_started.elapsed() >= Duration::from_millis(450) {
+            break;
+        }
+
+        sleep_cancellable(80, cancel_check);
+    }
+
+    trace.post_scroll_ms = started.elapsed().as_millis();
 }
 
 /// Tier-2 keyboardless UIAutomation fallback via the top-bar "搜索对话" / "Search Conversations"
@@ -2034,8 +2691,6 @@ fn execute_jump_with_com(
     cancel_check: &dyn Fn() -> bool,
     trace: &mut JumpTrace,
 ) -> JumpOutcome {
-    let started = Instant::now();
-
     let Ok(automation) =
         (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
     else {
@@ -2045,9 +2700,54 @@ fn execute_jump_with_com(
         };
     };
 
+    let outcome = perform_jump_tiers(
+        &automation,
+        windows,
+        best_hwnd,
+        target_id,
+        target_hint,
+        search_timeout_ms,
+        cancel_check,
+        trace,
+    );
+
+    if let Some(jumped_hwnd) = outcome.jumped_hwnd() {
+        if !cancel_check() {
+            let prev_title = windows
+                .iter()
+                .find(|w| w.hwnd == jumped_hwnd)
+                .map(|w| w.title.as_str())
+                .unwrap_or("");
+            ensure_conversation_scrolled_to_bottom(
+                &automation,
+                jumped_hwnd,
+                prev_title,
+                target_hint,
+                cancel_check,
+                trace,
+            );
+        }
+    }
+
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn perform_jump_tiers(
+    automation: &IUIAutomation,
+    windows: &[WindowCandidate],
+    best_hwnd: HWND,
+    target_id: Option<&str>,
+    target_hint: Option<&str>,
+    search_timeout_ms: u64,
+    cancel_check: &dyn Fn() -> bool,
+    trace: &mut JumpTrace,
+) -> JumpOutcome {
+    let started = Instant::now();
+
     let t1 = Instant::now();
     let mut tier1 = try_invoke_sidebar_fast(
-        &automation,
+        automation,
         windows,
         target_id,
         target_hint,
@@ -2069,13 +2769,13 @@ fn execute_jump_with_com(
     // which can return 0 hyperlinks on a freshly launched Antigravity window.
     if tier1.total_hyperlinks_seen == 0 {
         let t_warm = Instant::now();
-        let probe = wait_for_uia_tree_ready(&automation, windows, best_hwnd, cancel_check);
+        let probe = wait_for_uia_tree_ready(automation, windows, best_hwnd, cancel_check);
         trace.cold_start_wait_ms = t_warm.elapsed().as_millis();
         if !cancel_check() && should_retry_tier1_after_probe(probe) {
             trace.cold_start_retried = true;
             let t1_retry = Instant::now();
             tier1 = try_invoke_sidebar_fast(
-                &automation,
+                automation,
                 windows,
                 target_id,
                 target_hint,
@@ -2100,7 +2800,7 @@ fn execute_jump_with_com(
     // for conversations belonging to collapsed project groups.
     let t15 = Instant::now();
     if let Some(outcome) = try_invoke_via_collapsed_sidebar_groups(
-        &automation,
+        automation,
         &tier1.anchors,
         best_hwnd,
         target_id,
@@ -2120,9 +2820,33 @@ fn execute_jump_with_com(
         };
     }
 
+    // Tier-1.8: if the left sidebar is collapsed, temporarily expand it via RAII, click exact
+    // `/c/<id>` (or collapsed group / title fallback), and restore it to collapsed before Tier-2.
+    let t18 = Instant::now();
+    if let Some(outcome) = try_invoke_via_collapsed_left_sidebar(
+        automation,
+        windows,
+        best_hwnd,
+        target_id,
+        target_hint,
+        started,
+        cancel_check,
+        trace,
+    ) {
+        trace.tier18_ms = t18.elapsed().as_millis();
+        return outcome;
+    }
+    trace.tier18_ms = t18.elapsed().as_millis();
+
+    if cancel_check() {
+        return JumpOutcome::FocusedOnly {
+            hwnd: best_hwnd.0 as isize,
+        };
+    }
+
     if let Some(query) = target_hint.and_then(prepare_palette_query) {
         if let Some(outcome) = try_invoke_via_search_palette(
-            &automation,
+            automation,
             best_hwnd,
             target_id,
             target_hint,
@@ -2491,5 +3215,63 @@ mod tests {
             UiaTreeProbe::HasSearchButtonOnly
         ));
         assert!(!should_retry_tier1_after_probe(UiaTreeProbe::NotReady));
+    }
+
+    #[test]
+    fn left_sidebar_toggle_name_excludes_right_sidebar_and_other_controls() {
+        assert!(is_left_sidebar_toggle_name("显示/隐藏边栏"));
+        assert!(is_left_sidebar_toggle_name("Toggle Sidebar"));
+        assert!(is_left_sidebar_toggle_name("Toggle Sidebar (Ctrl+B)"));
+        assert!(is_left_sidebar_toggle_name("Show/Hide Sidebar"));
+
+        assert!(!is_left_sidebar_toggle_name("显示/隐藏侧边栏"));
+        assert!(!is_left_sidebar_toggle_name("显示/隐藏概览面板"));
+        assert!(!is_left_sidebar_toggle_name("自定义边栏"));
+        assert!(!is_left_sidebar_toggle_name("搜索对话"));
+    }
+
+    #[test]
+    fn scroll_to_bottom_button_excludes_top_button_and_hidden_states() {
+        let bottom_vis = "agy-button agy-button-custom bg-muted border border-border agy-scroll-bottom absolute left-1/2 h-8 w-8 rounded-full z-20 bottom-4 opacity-100 pointer-events-auto shadow-lg";
+        let top_vis = "agy-button agy-button-custom bg-muted border border-border agy-scroll-bottom absolute left-1/2 h-8 w-8 rounded-full z-20 top-4 opacity-100 pointer-events-auto shadow-lg";
+        let bottom_hidden = "agy-button agy-button-custom agy-scroll-bottom bottom-4 opacity-0 pointer-events-none shadow-none";
+        let top_hidden = "agy-button agy-button-custom agy-scroll-bottom top-4 opacity-0 pointer-events-none shadow-none";
+
+        assert!(is_scroll_to_bottom_button(bottom_vis, "滚动到底部"));
+        assert!(is_scroll_to_bottom_button(bottom_vis, "Scroll to bottom"));
+        assert!(!is_scroll_to_bottom_button(top_vis, "滚动到顶部"));
+        assert!(!is_scroll_to_bottom_button(bottom_hidden, "滚动到底部"));
+        assert!(!is_scroll_to_bottom_button(top_hidden, "滚动到顶部"));
+    }
+
+    #[test]
+    fn scroll_percent_above_bottom_handles_chromium_overshoot_and_nan() {
+        assert!(is_scroll_percent_above_bottom(true, 0.0));
+        assert!(is_scroll_percent_above_bottom(true, 46.8));
+        assert!(is_scroll_percent_above_bottom(true, 98.4));
+
+        assert!(!is_scroll_percent_above_bottom(false, 50.0));
+        assert!(!is_scroll_percent_above_bottom(true, -1.0));
+        assert!(!is_scroll_percent_above_bottom(true, 99.0));
+        assert!(!is_scroll_percent_above_bottom(true, 100.0));
+        assert!(!is_scroll_percent_above_bottom(true, 114.29));
+        assert!(!is_scroll_percent_above_bottom(true, 133.1));
+        assert!(!is_scroll_percent_above_bottom(true, f64::NAN));
+    }
+
+    #[test]
+    fn window_title_matches_hint_across_truncation_and_project_suffix() {
+        assert!(window_title_already_matches_hint(
+            "Split Screen Text Alignme...",
+            Some("Split Screen Text Alignment Issue")
+        ));
+        assert!(window_title_already_matches_hint(
+            "UI贴边功能实现 - agy-notif-bar ...",
+            Some("UI贴边功能实现")
+        ));
+        assert!(!window_title_already_matches_hint(
+            "UI贴边功能实现 - agy-notif-bar ...",
+            Some("Split Screen Text Alignment Issue")
+        ));
     }
 }

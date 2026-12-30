@@ -1,4 +1,4 @@
-use crate::model::DockEdge;
+use crate::model::{DockEdge, DockMonitorPref};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW,
     MonitorFromWindow, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC,
-    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -34,8 +34,10 @@ pub enum FxSide {
     Right,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MonitorInfoData {
+    pub device_name: String,
+    pub monitor_rect: RECT,
     pub work: RECT,
     pub is_primary: bool,
     pub dpi: u32,
@@ -53,6 +55,11 @@ pub struct SidebarPlacement {
     pub is_secondary: bool,
 }
 
+fn utf16_nul_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
 unsafe extern "system" fn enum_monitors_proc(
     hmon: HMONITOR,
     _hdc: HDC,
@@ -60,17 +67,18 @@ unsafe extern "system" fn enum_monitors_proc(
     data: LPARAM,
 ) -> BOOL {
     let list = &mut *(data.0 as *mut Vec<MonitorInfoData>);
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hmon, &mut mi.monitorInfo as *mut MONITORINFO).as_bool() {
         let mut dpi_x: u32 = 96;
         let mut dpi_y: u32 = 96;
         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        let device_name = utf16_nul_to_string(&mi.szDevice);
         list.push(MonitorInfoData {
-            work: mi.rcWork,
-            is_primary: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            device_name,
+            monitor_rect: mi.monitorInfo.rcMonitor,
+            work: mi.monitorInfo.rcWork,
+            is_primary: (mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
             dpi: dpi_x.max(96),
         });
     }
@@ -95,22 +103,39 @@ pub fn has_secondary_monitor() -> bool {
     list_monitors().iter().any(|m| !m.is_primary)
 }
 
-pub fn target_dock_monitor(prefer_secondary: bool) -> MonitorInfoData {
-    let monitors = list_monitors();
-    let chosen = if prefer_secondary {
-        monitors
+pub fn resolve_dock_monitor_from_list(
+    monitors: &[MonitorInfoData],
+    pref: DockMonitorPref,
+    device_hint: Option<&str>,
+) -> MonitorInfoData {
+    let want_primary = pref == DockMonitorPref::Primary;
+    if let Some(dev) = device_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = monitors
+            .iter()
+            .find(|m| m.is_primary == want_primary && m.device_name.eq_ignore_ascii_case(dev))
+        {
+            return found.clone();
+        }
+    }
+    let chosen = match pref {
+        DockMonitorPref::Secondary => monitors
             .iter()
             .find(|m| !m.is_primary)
-            .or_else(|| monitors.first())
-            .copied()
-    } else {
-        monitors
+            .or_else(|| monitors.iter().find(|m| m.is_primary))
+            .or_else(|| monitors.first()),
+        DockMonitorPref::Primary => monitors
             .iter()
             .find(|m| m.is_primary)
-            .or_else(|| monitors.first())
-            .copied()
+            .or_else(|| monitors.first()),
     };
-    chosen.unwrap_or(MonitorInfoData {
+    chosen.cloned().unwrap_or_else(|| MonitorInfoData {
+        device_name: r"\\.\DISPLAY1".to_string(),
+        monitor_rect: RECT {
+            left: 0,
+            top: 0,
+            right: 1112,
+            bottom: 834,
+        },
         work: RECT {
             left: 0,
             top: 0,
@@ -122,6 +147,55 @@ pub fn target_dock_monitor(prefer_secondary: bool) -> MonitorInfoData {
     })
 }
 
+pub fn resolve_dock_monitor(pref: DockMonitorPref, device_hint: Option<&str>) -> MonitorInfoData {
+    let monitors = list_monitors();
+    resolve_dock_monitor_from_list(&monitors, pref, device_hint)
+}
+
+#[allow(dead_code)]
+pub fn target_dock_monitor(prefer_secondary: bool) -> MonitorInfoData {
+    let pref = if prefer_secondary {
+        DockMonitorPref::Secondary
+    } else {
+        DockMonitorPref::Primary
+    };
+    resolve_dock_monitor(pref, None)
+}
+
+pub fn monitor_has_top_seam(mon: &MonitorInfoData, all: &[MonitorInfoData]) -> bool {
+    all.iter().any(|other| {
+        if other.device_name == mon.device_name && other.monitor_rect == mon.monitor_rect {
+            return false;
+        }
+        let gap = (other.monitor_rect.bottom - mon.monitor_rect.top).abs();
+        let overlap = other.monitor_rect.right.min(mon.monitor_rect.right)
+            - other.monitor_rect.left.max(mon.monitor_rect.left);
+        gap <= 12 && overlap >= 40
+    })
+}
+
+pub fn monitor_short_label(mon: &MonitorInfoData, all: &[MonitorInfoData]) -> String {
+    if mon.is_primary {
+        return "M1".to_string();
+    }
+    let mut secondaries: Vec<&MonitorInfoData> = all.iter().filter(|m| !m.is_primary).collect();
+    secondaries.sort_by(|a, b| {
+        (a.monitor_rect.top, a.monitor_rect.left, &a.device_name).cmp(&(
+            b.monitor_rect.top,
+            b.monitor_rect.left,
+            &b.device_name,
+        ))
+    });
+    if let Some(idx) = secondaries
+        .iter()
+        .position(|m| m.device_name == mon.device_name && m.monitor_rect == mon.monitor_rect)
+    {
+        format!("M{}", idx + 2)
+    } else {
+        "M2".to_string()
+    }
+}
+
 pub fn compute_docked_shell_rect(
     work: RECT,
     eff_dpi: f32,
@@ -129,23 +203,19 @@ pub fn compute_docked_shell_rect(
     offset_dip: Option<f32>,
     shell_w_dip: f32,
     shell_h_dip: f32,
-    expanded_w_dip: f32,
-    expanded_h_dip: f32,
 ) -> (RECT, FxSide) {
     let scale = (eff_dpi.max(96.0)) / 96.0;
     let work_w = (work.right - work.left).max(1);
     let work_h = (work.bottom - work.top).max(1);
     let w_px = ((shell_w_dip * scale).round().max(1.0) as i32).min(work_w);
     let h_px = ((shell_h_dip * scale).round().max(1.0) as i32).min(work_h);
-    let exp_w_px = ((expanded_w_dip * scale).round().max(1.0) as i32).min(work_w);
-    let exp_h_px = ((expanded_h_dip * scale).round().max(1.0) as i32).min(work_h);
 
     match edge {
         DockEdge::Right => {
             let right = work.right;
             let left = right - w_px;
             let raw_top = work.top + (offset_dip.unwrap_or(164.0) * scale).round() as i32;
-            let max_top = (work.bottom - exp_h_px).max(work.top);
+            let max_top = (work.bottom - h_px).max(work.top);
             let top = raw_top.clamp(work.top, max_top);
             let bottom = (top + h_px).min(work.bottom);
             (
@@ -162,7 +232,7 @@ pub fn compute_docked_shell_rect(
             let left = work.left;
             let right = left + w_px;
             let raw_top = work.top + (offset_dip.unwrap_or(164.0) * scale).round() as i32;
-            let max_top = (work.bottom - exp_h_px).max(work.top);
+            let max_top = (work.bottom - h_px).max(work.top);
             let top = raw_top.clamp(work.top, max_top);
             let bottom = (top + h_px).min(work.bottom);
             (
@@ -179,7 +249,7 @@ pub fn compute_docked_shell_rect(
             let top = work.top;
             let bottom = top + h_px;
             let raw_right = work.right - (offset_dip.unwrap_or(24.0) * scale).round() as i32;
-            let min_right = (work.left + exp_w_px).min(work.right);
+            let min_right = (work.left + w_px).min(work.right);
             let right = raw_right.clamp(min_right, work.right);
             let left = (right - w_px).max(work.left);
             let fx_side = if (left + right) < (work.left + work.right) {
@@ -201,7 +271,7 @@ pub fn compute_docked_shell_rect(
             let bottom = work.bottom;
             let top = bottom - h_px;
             let raw_right = work.right - (offset_dip.unwrap_or(24.0) * scale).round() as i32;
-            let min_right = (work.left + exp_w_px).min(work.right);
+            let min_right = (work.left + w_px).min(work.right);
             let right = raw_right.clamp(min_right, work.right);
             let left = (right - w_px).max(work.left);
             let fx_side = if (left + right) < (work.left + work.right) {
@@ -219,6 +289,57 @@ pub fn compute_docked_shell_rect(
                 fx_side,
             )
         }
+    }
+}
+
+pub fn max_standby_offset_dip(
+    work: RECT,
+    eff_dpi: f32,
+    edge: DockEdge,
+    standby_w_dip: f32,
+    standby_h_dip: f32,
+) -> f32 {
+    let scale = (eff_dpi.max(96.0)) / 96.0;
+    if edge.is_horizontal() {
+        let work_w_dip = (work.right - work.left).max(1) as f32 / scale;
+        (work_w_dip - standby_w_dip).max(0.0)
+    } else {
+        let work_h_dip = (work.bottom - work.top).max(1) as f32 / scale;
+        (work_h_dip - standby_h_dip).max(0.0)
+    }
+}
+
+pub fn standby_offset_dip_from_leading_dip(
+    work: RECT,
+    eff_dpi: f32,
+    edge: DockEdge,
+    leading_dip: f32,
+    standby_w_dip: f32,
+    standby_h_dip: f32,
+) -> f32 {
+    let max_off = max_standby_offset_dip(work, eff_dpi, edge, standby_w_dip, standby_h_dip);
+    if edge.is_horizontal() {
+        (max_off - leading_dip).clamp(0.0, max_off)
+    } else {
+        leading_dip.clamp(0.0, max_off)
+    }
+}
+
+pub fn leading_dip_from_standby_offset_dip(
+    work: RECT,
+    eff_dpi: f32,
+    edge: DockEdge,
+    offset_dip: Option<f32>,
+    standby_w_dip: f32,
+    standby_h_dip: f32,
+) -> f32 {
+    let max_off = max_standby_offset_dip(work, eff_dpi, edge, standby_w_dip, standby_h_dip);
+    let raw_off = offset_dip.unwrap_or(if edge.is_horizontal() { 24.0 } else { 164.0 });
+    let clamped = raw_off.clamp(0.0, max_off);
+    if edge.is_horizontal() {
+        (max_off - clamped).clamp(0.0, max_off)
+    } else {
+        clamped
     }
 }
 
@@ -337,7 +458,7 @@ fn clamp_rect_against_monitors(
     }
     let right = x + w;
     let bottom = y + h;
-    let mut best = monitors[0];
+    let mut best = monitors[0].clone();
     let mut best_area: i64 = -1;
     for m in monitors {
         let ow = (right.min(m.work.right) - x.max(m.work.left)).max(0) as i64;
@@ -345,7 +466,7 @@ fn clamp_rect_against_monitors(
         let area = ow * oh;
         if area > best_area || (area == best_area && m.is_primary) {
             best_area = area;
-            best = *m;
+            best = m.clone();
         }
     }
     let work_w = (best.work.right - best.work.left).max(200);
@@ -368,7 +489,7 @@ pub fn default_secondary_right_rect() -> SidebarPlacement {
         .iter()
         .find(|m| !m.is_primary)
         .or_else(|| monitors.first())
-        .copied();
+        .cloned();
 
     let Some(m) = chosen else {
         return SidebarPlacement {
@@ -504,6 +625,21 @@ pub fn sanitize_jump_query(raw: &str) -> Option<String> {
         None
     } else {
         Some(final_s.to_string())
+    }
+}
+
+pub(crate) fn get_window_title(hwnd: HWND) -> String {
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..copied.max(0) as usize])
     }
 }
 
@@ -838,6 +974,13 @@ mod tests {
     #[test]
     fn clamp_with_collapsed_min_h_preserves_compact_height() {
         let monitors = vec![MonitorInfoData {
+            device_name: r"\\.\DISPLAY1".to_string(),
+            monitor_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1112,
+                bottom: 834,
+            },
             work: RECT {
                 left: 0,
                 top: 0,
@@ -872,7 +1015,7 @@ mod tests {
 
         // Right edge flush to work.right
         let (rc_r, fx_r) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Right, None, 288.0, 372.0, 288.0, 372.0);
+            compute_docked_shell_rect(work, 96.0, DockEdge::Right, None, 288.0, 372.0);
         assert_eq!(rc_r.right, work.right);
         assert_eq!(rc_r.left, work.right - 288);
         assert_eq!(rc_r.top, work.top + 164);
@@ -880,39 +1023,180 @@ mod tests {
 
         // Left edge flush to work.left
         let (rc_l, fx_l) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Left, None, 32.0, 122.0, 288.0, 372.0);
+            compute_docked_shell_rect(work, 96.0, DockEdge::Left, None, 32.0, 122.0);
         assert_eq!(rc_l.left, work.left);
         assert_eq!(rc_l.right, work.left + 32);
         assert_eq!(fx_l, FxSide::Left);
 
         // Top edge flush to work.top, right-aligned with 24px inset
         let (rc_t, fx_t) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Top, None, 78.0, 10.0, 300.0, 364.0);
+            compute_docked_shell_rect(work, 96.0, DockEdge::Top, None, 78.0, 10.0);
         assert_eq!(rc_t.top, work.top);
         assert_eq!(rc_t.right, work.right - 24);
         assert_eq!(fx_t, FxSide::Right);
 
         // Top edge shifted to left half flips fx_side to Left
-        let (rc_tl, fx_tl) = compute_docked_shell_rect(
-            work,
-            96.0,
-            DockEdge::Top,
-            Some(900.0),
-            78.0,
-            10.0,
-            300.0,
-            364.0,
-        );
-        assert_eq!(rc_tl.left, work.left + 300 - 78);
+        let (rc_tl, fx_tl) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Top, Some(900.0), 78.0, 10.0);
+        assert_eq!(rc_tl.right, work.right - 900);
         assert_eq!(fx_tl, FxSide::Left);
 
         // Bottom edge flush against rcWork.bottom (taskbar top)
         let (rc_b, fx_b) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Bottom, None, 300.0, 364.0, 300.0, 364.0);
+            compute_docked_shell_rect(work, 96.0, DockEdge::Bottom, None, 300.0, 364.0);
         assert_eq!(rc_b.bottom, work.bottom);
         assert_eq!(rc_b.top, work.bottom - 364);
         assert_eq!(rc_b.right, work.right - 24);
         assert_eq!(fx_b, FxSide::Right);
+    }
+
+    #[test]
+    fn full_edge_free_dock_allows_bottom_and_left_corners_while_clamping_expanded() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1112,
+            bottom: 786,
+        };
+        // Standby can park all the way at the bottom edge (offset = 786 - 122 = 664)
+        let (sb_r, _) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Right, Some(664.0), 32.0, 122.0);
+        assert_eq!(sb_r.bottom, 786);
+        assert_eq!(sb_r.top, 664);
+
+        // Expanded panel temporarily clamps inside work area without mutating persisted offset
+        let (exp_r, _) =
+            compute_docked_shell_rect(work, 96.0, DockEdge::Right, Some(664.0), 288.0, 372.0);
+        assert_eq!(exp_r.bottom, 786);
+        assert_eq!(exp_r.top, 786 - 372);
+
+        // Horizontal offset conversion round-trips cleanly
+        let lead = leading_dip_from_standby_offset_dip(
+            work,
+            96.0,
+            DockEdge::Top,
+            Some(924.0),
+            188.0,
+            28.0,
+        );
+        assert!((lead - 0.0).abs() < 0.01);
+        let back = standby_offset_dip_from_leading_dip(work, 96.0, DockEdge::Top, lead, 188.0, 28.0);
+        assert!((back - 924.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn resolve_dock_monitor_handles_hotplug_fallback_and_return() {
+        let primary = MonitorInfoData {
+            device_name: r"\\.\DISPLAY1".to_string(),
+            monitor_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1440,
+            },
+            work: RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1380,
+            },
+            is_primary: true,
+            dpi: 120,
+        };
+        let secondary = MonitorInfoData {
+            device_name: r"\\.\DISPLAY2".to_string(),
+            monitor_rect: RECT {
+                left: 724,
+                top: 1440,
+                right: 1836,
+                bottom: 2274,
+            },
+            work: RECT {
+                left: 724,
+                top: 1440,
+                right: 1836,
+                bottom: 2226,
+            },
+            is_primary: false,
+            dpi: 96,
+        };
+        let both = vec![primary.clone(), secondary.clone()];
+        let single = vec![primary.clone()];
+
+        // Secondary present -> resolves to secondary
+        let m1 = resolve_dock_monitor_from_list(
+            &both,
+            DockMonitorPref::Secondary,
+            Some(r"\\.\DISPLAY2"),
+        );
+        assert_eq!(m1.device_name, r"\\.\DISPLAY2");
+
+        // Secondary unplugged -> falls back to primary
+        let m2 = resolve_dock_monitor_from_list(
+            &single,
+            DockMonitorPref::Secondary,
+            Some(r"\\.\DISPLAY2"),
+        );
+        assert_eq!(m2.device_name, r"\\.\DISPLAY1");
+
+        // Secondary reconnected -> automatically returns to secondary
+        let m3 = resolve_dock_monitor_from_list(
+            &both,
+            DockMonitorPref::Secondary,
+            Some(r"\\.\DISPLAY2"),
+        );
+        assert_eq!(m3.device_name, r"\\.\DISPLAY2");
+
+        // User explicitly docked to primary -> stays on primary even with secondary connected
+        let m4 = resolve_dock_monitor_from_list(
+            &both,
+            DockMonitorPref::Primary,
+            Some(r"\\.\DISPLAY1"),
+        );
+        assert_eq!(m4.device_name, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn monitor_has_top_seam_detects_y1440_secondary_only() {
+        let primary = MonitorInfoData {
+            device_name: r"\\.\DISPLAY1".to_string(),
+            monitor_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1440,
+            },
+            work: RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1380,
+            },
+            is_primary: true,
+            dpi: 120,
+        };
+        let secondary = MonitorInfoData {
+            device_name: r"\\.\DISPLAY2".to_string(),
+            monitor_rect: RECT {
+                left: 724,
+                top: 1440,
+                right: 1836,
+                bottom: 2274,
+            },
+            work: RECT {
+                left: 724,
+                top: 1440,
+                right: 1836,
+                bottom: 2226,
+            },
+            is_primary: false,
+            dpi: 96,
+        };
+        let all = vec![primary.clone(), secondary.clone()];
+        assert!(!monitor_has_top_seam(&primary, &all));
+        assert!(monitor_has_top_seam(&secondary, &all));
+        assert_eq!(monitor_short_label(&primary, &all), "M1");
+        assert_eq!(monitor_short_label(&secondary, &all), "M2");
     }
 
     #[test]
@@ -923,28 +1207,24 @@ mod tests {
             right: 1280,
             bottom: 2226,
         };
-        let (sr, _) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Right, None, 288.0, 372.0, 288.0, 372.0);
+        let (sr, _) = compute_docked_shell_rect(work, 96.0, DockEdge::Right, None, 288.0, 372.0);
         let (wr, ox, oy) = compute_layered_window_rect(sr, work, DockEdge::Right, 48);
         assert_eq!(wr.right, work.right);
         assert_eq!(wr.right - sr.right, 0);
         assert_eq!(ox, 48);
         assert_eq!(oy, 48);
 
-        let (st, _) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Top, None, 78.0, 10.0, 300.0, 364.0);
+        let (st, _) = compute_docked_shell_rect(work, 96.0, DockEdge::Top, None, 78.0, 10.0);
         let (wt, _, oyt) = compute_layered_window_rect(st, work, DockEdge::Top, 48);
         assert_eq!(wt.top, work.top);
         assert_eq!(oyt, 0);
 
-        let (sb, _) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Bottom, None, 300.0, 364.0, 300.0, 364.0);
+        let (sb, _) = compute_docked_shell_rect(work, 96.0, DockEdge::Bottom, None, 300.0, 364.0);
         let (wb, _, _) = compute_layered_window_rect(sb, work, DockEdge::Bottom, 48);
         assert_eq!(wb.bottom, work.bottom);
         assert_eq!(wb.bottom - sb.bottom, 0);
 
-        let (sl, _) =
-            compute_docked_shell_rect(work, 96.0, DockEdge::Left, None, 32.0, 122.0, 288.0, 372.0);
+        let (sl, _) = compute_docked_shell_rect(work, 96.0, DockEdge::Left, None, 32.0, 122.0);
         let (wl, oxl, _) = compute_layered_window_rect(sl, work, DockEdge::Left, 48);
         assert_eq!(wl.left, work.left);
         assert_eq!(oxl, 0);

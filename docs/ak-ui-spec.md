@@ -5,7 +5,7 @@
 - **来源站点**：`https://ak-ui.yyj.moe/`（`@yunyoujun/ak-ui`，v1.0.0 稳定 CSS Core / v1.1.0 文档与 `/site` 控制器，MIT 许可）
 - **源码仓库**：`https://github.com/YunYouJun/ak-ui`
 - **样式表源**：`/assets/style.Yhd6W1Oq.css`（276,852 字符，含 188 个 `--ak-*` 变量、434 个总自定义属性、32 条 `@font-face`、45 组 `@keyframes`）
-- **沉淀日期**：`2026-12-29`
+- **沉淀日期**：`2026-12-30`
 - **适用项目**：`agy-notif-bar`（Windows 11 原生 Win32 + Direct2D + DirectWrite 常驻通知侧边栏）
 
 ### 1.1 已完整沉淀范围
@@ -489,6 +489,39 @@
 - **无回退扫光重置**：按钮/卡片 `105°` 高光扫光悬停时在 `420ms`（`cubic-bezier(0.2, 0.8, 0.2, 1)`）内扫过，移开时使用 `transition: background-position 0s linear .2s` 静默复位，防止倒放。
 - **过曝闪现与干脆退场**：新卡片揭晓叠加光学过曝闪现（`ak-slot-reveal`: `brightness(3) → 1.6 → 1` 或轻量变体 + 位移）；退场保持快而干脆（`op-swap-leave` `140ms` / `ak-screen-out` `220ms`），且停靠壳体始终贴合屏幕边缘、不整块闪烁淡出。
 
+### 6.6 脉冲外框与加载指示器完整 CSS（2026-12-30 再次沉淀）
+
+> 来源：`https://ak-ui.yyj.moe/components/ak-loading`（`PREVIEW / LOADING/BASIC`，暗色预览画布 `.ak-demo-preview.is-dark .ak-demo-preview__canvas` 为 `#101214`，第 3 个演示使用 `--ak-loading-color: var(--ak-color-advanced)` 即 `#f1c644`）及 `https://ak-ui.yyj.moe/assets/style.Yhd6W1Oq.css`。
+
+**运动特征实测**：单圈连续向外扩散脉冲（**非多圈错峰、波间无停顿**）。内层空心菱形（`38×38px`，`border: 5px`，`box-sizing: border-box`，`transform: rotate(-45deg)`）静止锐利；单个 `::after` 外框从 `38×38px` / `opacity: 1` 以 `0.7s ease-out infinite` 持续扩至 `90×90px` / `opacity: 0`（描边保持 `5px` 等宽），结束后立即复位进入下一周期。
+
+```css
+/* .ak-loading 与 ::after（ak-loading 演示页面第 3 项即黄框双层空心菱形） */
+.ak-loading{border:5px solid var(--ak-loading-color,white);background-color:#0000;width:38px;height:38px;margin:66px;display:inline-block;transform:rotate(-45deg)}
+.ak-loading:after{content:"";border:5px solid var(--ak-loading-color,white);background-color:#0000;width:38px;height:38px;animation-name:ak-radio;animation-duration:.7s;animation-timing-function:ease-out;animation-iteration-count:infinite;display:inline-block;position:relative;top:50%;left:50%;transform:translate(-50%,-50%)}
+
+/* .ak-button--start 与 ::after（同样复用 ak-radio） */
+.ak-button--start{color:#ffd802;width:38px;height:38px;transition:transform var(--ak-motion-fast,.12s) var(--ak-ease-standard,ease);text-shadow:0 0 20px #0000004d;cursor:pointer;background-color:#0000;background-image:none;border:5px solid #ffd802;margin:10px;font-size:xx-small;font-style:italic;font-weight:700;display:inline-block;transform:rotate(-45deg);box-shadow:0 0 20px #0000004d,inset 0 0 50px #0000004d}
+.ak-button--start:after{content:"";border:5px solid var(--ak-loading-color,#ffd802);background-color:#0000;width:38px;height:38px;animation-name:ak-radio;animation-duration:.7s;animation-timing-function:ease-out;animation-iteration-count:infinite;display:inline-block;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}
+
+/* .ak-fx--outline / .ak-fx--glow */
+.ak-fx--glow{animation-name:ak-glow;animation-duration:1.5s;animation-timing-function:ease-out;animation-iteration-count:infinite;animation-direction:alternate}
+.ak-fx--outline{animation-name:ak-outline-fade;animation-duration:.7s;animation-timing-function:ease-out;animation-iteration-count:infinite}
+
+/* .op-launch:hover:after（外框扩散脉冲） */
+.op-launch[data-v-3e066660]:after{content:"";border:2px solid var(--op-orange);opacity:0;pointer-events:none;position:absolute;inset:-6px}
+.op-launch[data-v-3e066660]:hover:after{animation:.9s ease-out infinite op-pulse-3e066660}
+
+/* 减弱动效降级 */
+@media (prefers-reduced-motion:reduce){
+  .ak-loading-track__runner,.ak-loading:after{animation:none}
+  .ak-button--start:after{opacity:0;animation:none}
+  .ak-fx--glow,.ak-fx--outline{animation:none}
+}
+```
+
+> 关键帧原文见上文 6.3 节 E 组：`ak-radio`（`0%{opacity:1;width:38px;height:38px}to{opacity:0;width:90px;height:90px}`）、`ak-outline-fade`（`outline:.35rem solid var(--ak-outline-color,gray)` → `outline-offset:1.5rem;outline:.2rem solid #0000`）、`ak-glow`（`box-shadow:0 0 0` → `0 0 20px`）、`op-pulse-3e066660`（`opacity:1;transform:scale(1)` → `opacity:0;transform:scale(1.3)`）。
+
 ---
 
 ## 7. 核心组件解剖与交互态矩阵
@@ -512,6 +545,7 @@
 | **屏幕覆盖层** `.ak-screen` | 顶栏斜切返回键 + 底部 `0.2rem` 信号条 + 大水印 | 对角亮面 + `4rem` 竖格 | 返回键底变深（`0.12s`） | 入场快门横扫 `0.6s` + 内容右滑 `0.52s`(延迟 `0.18s`) + 信号条 `scaleX` `0.52s`(延迟 `0.26s`)；离场 `.is-leaving` `0.22s` | `--paper` / `--muted` / `--dark` / `--cyan` |
 | **开关与滑块** `.ak-choice` / `.ak-slider` | 开关 `2.8rem` 轨道，滑块 `6px` 暗槽 + `14×22px` 锐角方块头 + 11 刻度 | 开关关 `#b9bfbc` | — | 开关开 `#0075a8`，圆钮 `left: .22rem -> 1.42rem`（`0.14s`） | 无效态 `inset 4px 0 #f6540e` |
 | **滚动条** | `.ak-site__viewport` 使用 `scrollbar-width: thin`；侧边导航隐藏滚动条 | — | — | — | 本项目无自定 webkit-thumb，保持极细克制风格 |
+| **加载 / 外框脉冲** `.ak-loading` / `.ak-fx--outline` | `.ak-loading`: `38×38px`, `border: 5px`, `rotate(-45deg)`; `.ak-fx--outline`: 外扩 `outline-offset: 1.5rem` | 静止锐利内框，`:after` 执行 `0.7s ease-out infinite` 单圈外扩淡出 | —（`.op-launch:hover:after` 为 `0.9s ease-out infinite`） | — | 减弱动效时停止 `.ak-loading:after` / `.ak-fx--outline` / `.ak-fx--glow` 动画，`.ak-button--start:after` 设 `opacity: 0; animation: none` |
 
 ---
 

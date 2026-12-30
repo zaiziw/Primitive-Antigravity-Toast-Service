@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod anim;
+mod drag;
 mod model;
 mod transcript;
 mod ui;
@@ -22,7 +23,10 @@ fn run_check() -> i32 {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     let cfg = load_config();
-    let mon = win_util::target_dock_monitor(true);
+    let mon = win_util::resolve_dock_monitor(
+        cfg.dock_monitor,
+        cfg.dock_monitor_device.as_deref(),
+    );
     let eff_dpi = win_util::compute_effective_dpi_for_monitor(mon.work, mon.dpi);
     let dims = anim::dims_for_edge(cfg.dock_edge);
     let (dock_rc, fx_side) = win_util::compute_docked_shell_rect(
@@ -30,20 +34,21 @@ fn run_check() -> i32 {
         eff_dpi,
         cfg.dock_edge,
         cfg.dock_offset_dip,
-        dims.expanded_w,
-        dims.expanded_h,
-        dims.expanded_w,
-        dims.expanded_h,
+        dims.standby_w,
+        dims.standby_h,
     );
     println!(
-        "Target monitor: {} | dock={:?} ({:?}) | rect=({}, {}, {}x{}) | dpi={} | eff_dpi={:.1} ({:.2}x)",
+        "Target monitor: {} ({}) | pref={:?} | dock={:?} ({:?}) | offset={:?} | rect=({}, {}, {}x{}) | dpi={} | eff_dpi={:.1} ({:.2}x)",
         if !mon.is_primary {
             "secondary"
         } else {
-            "primary (fallback)"
+            "primary"
         },
+        mon.device_name,
+        cfg.dock_monitor,
         cfg.dock_edge,
         fx_side,
+        cfg.dock_offset_dip,
         dock_rc.left,
         dock_rc.top,
         dock_rc.right - dock_rc.left,
@@ -243,18 +248,22 @@ fn run_jump_test(args: &[String]) -> i32 {
     let report = uia_jump::execute_jump_sync_with_report(&target, max_timeout_ms, &|| false);
     println!("Jump outcome: {}", report.outcome);
     println!(
-        "Jump trace: cold_start={}ms (retried={}) | tier1={}ms | tier15={}ms ({} groups) | tier2_discover={}ms | tier2_open={}ms (reused={}, via_focus={}) | tier2_poll={}ms ({} iters)",
+        "Jump trace: cold_start={}ms (retried={}) | tier1={}ms | tier15={}ms ({} groups) | tier18={}ms (sidebar_expanded={}) | tier2_discover={}ms | tier2_open={}ms (reused={}, via_focus={}) | tier2_poll={}ms ({} iters) | post_scroll={}ms (scrolled={})",
         report.trace.cold_start_wait_ms,
         report.trace.cold_start_retried,
         report.trace.tier1_ms,
         report.trace.tier15_ms,
         report.trace.tier15_groups_checked,
+        report.trace.tier18_ms,
+        report.trace.tier18_sidebar_expanded,
         report.trace.tier2_discover_ms,
         report.trace.tier2_open_ms,
         report.trace.palette_reused,
         report.trace.palette_via_focus,
         report.trace.tier2_poll_ms,
-        report.trace.tier2_poll_iters
+        report.trace.tier2_poll_iters,
+        report.trace.post_scroll_ms,
+        report.trace.scrolled_to_bottom
     );
     flush_stdio();
 

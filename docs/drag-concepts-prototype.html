@@ -1,0 +1,3810 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-reduced-motion="false" data-concept="morph" data-debug-hwnd="false">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>agy-notif-bar · 三概念拖曳吸附原型 (PATS)</title>
+<style>
+  /* =====================================================================
+   *  AK/UI Light-Paper Tactical Tokens (docs/ak-ui-spec.md)
+   * ===================================================================== */
+  :root {
+    --ak-canvas: #E9EBE7;
+    --ak-paper: #F3F4EF;
+    --ak-paper-bright: #F6F7F3;
+    --ak-paper-caution: #FFF9DC;
+    --ak-recessed: #E1E4DF;
+    --ak-graphite: #1D2126;
+    --ak-ink: #111315;
+    --ak-outline: #262C33;
+    --ak-outline-caution: #B58E00;
+    --ak-hairline: #AEB4AF;
+    --ak-hairline-soft: #C3C8C3;
+    --ak-grid-line: rgba(17, 19, 21, 0.068);
+
+    --ak-text: #171A1D;
+    --ak-body: #41494E;
+    --ak-meta: #525B61;
+
+    --ak-yellow: #FFD802;
+    --ak-yellow-border: #B89000;
+    --ak-yellow-text: #7A6300;
+    --ak-blue: #0098DC;
+    --ak-blue-paper: #0073A1;
+    --ak-blue-bright: #22BBFF;
+    --ak-orange: #F6540E;
+    --ak-green: #3DB870;
+    --ak-gray: #8C949A;
+
+    --ak-font-command: "Noto Serif SC", "Source Han Serif SC", "Microsoft YaHei UI", serif;
+    --ak-font-sans: "Microsoft YaHei UI", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+    --ak-font-mono: "Consolas", "Cascadia Mono", "SFMono-Regular", monospace;
+
+    --ease-op: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+    --ease-emph: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+    --stage-scale: 1;
+    --motion-scale: 1;
+
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --shell-outline: var(--ak-outline-caution);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #14171A;
+    color: #E8ECEF;
+    font-family: var(--ak-font-sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  html[data-reduced-motion="true"] * {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  /* =====================================================================
+   *  Top Control Bench
+   * ===================================================================== */
+  .bench-header {
+    background: #1A1E22;
+    border-bottom: 1px solid #30373E;
+    padding: 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    position: sticky;
+    top: 0;
+    z-index: 400;
+  }
+
+  .bench-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 9px;
+  }
+
+  .bench-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 4px;
+  }
+
+  .bench-badge {
+    background: var(--ak-yellow);
+    color: var(--ak-ink);
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    padding: 3px 10px 3px 7px;
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+    white-space: nowrap;
+  }
+
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #121518;
+    border: 1px solid #2C333A;
+    padding: 2px;
+  }
+
+  .ctrl-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: #20252A;
+    color: #C7CFD6;
+    font-family: var(--ak-font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    cursor: pointer;
+    line-height: 1.3;
+    white-space: nowrap;
+    transition: background 120ms var(--ease-standard), color 120ms var(--ease-standard);
+  }
+  .ctrl-btn:hover { background: #2B3239; color: #FFFFFF; }
+  .ctrl-btn.active { background: var(--ak-yellow); color: var(--ak-ink); font-weight: 800; }
+  .ctrl-btn.active-blue { background: var(--ak-blue); color: #FFFFFF; font-weight: 700; }
+  .ctrl-btn.active-gray { background: #5B646C; color: #FFFFFF; font-weight: 700; }
+  .ctrl-btn.active-orange { background: var(--ak-orange); color: #FFFFFF; font-weight: 800; }
+
+  .ctrl-key {
+    display: inline-block;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 0 3px;
+    margin-right: 4px;
+    background: rgba(17, 19, 21, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+  }
+  .ctrl-btn.active .ctrl-key {
+    background: #111315;
+    color: var(--ak-yellow);
+    border-color: #111315;
+  }
+
+  .ctrl-select {
+    background: #20252A;
+    color: #E8ECEF;
+    border: 1px solid #384048;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    padding: 2px 5px;
+    cursor: pointer;
+  }
+
+  .telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    padding-top: 5px;
+    border-top: 1px solid #262C32;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    color: #A5B0B9;
+    font-variant-numeric: tabular-nums;
+  }
+  .telemetry-strip strong { color: #F3F4EF; }
+  .tele-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 6px;
+    background: #121518;
+    border: 1px solid #2D353C;
+  }
+  .tele-pill.is-rail { border-color: rgba(0, 152, 220, 0.72); color: #5CD0FF; }
+  .tele-pill.is-detached { border-color: rgba(255, 216, 2, 0.78); color: #FFD802; }
+  .tele-pill.is-demo { border-color: rgba(246, 84, 14, 0.85); color: #FF8E5C; }
+  .tele-hint { margin-left: auto; color: #7FD4F8; white-space: nowrap; }
+
+  /* =====================================================================
+   *  Stage Viewport & Monitor Frames (Single 1:1 + Dual Asymmetric Mixed-DPI)
+   * ===================================================================== */
+  .stage-viewport {
+    padding: 12px 16px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .stage-scaler {
+    transform-origin: top center;
+    transform: scale(var(--stage-scale));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .dual-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 1120px;
+  }
+
+  .seam-indicator {
+    width: 1112px;
+    height: 22px;
+    background:
+      repeating-linear-gradient(-45deg, rgba(255, 216, 2, 0.14) 0 6px, transparent 6px 12px),
+      #1C2126;
+    border: 1px solid #39424B;
+    border-bottom: 2px dashed rgba(255, 216, 2, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: #D2DAE1;
+    user-select: none;
+  }
+  .seam-indicator.dual-seam {
+    width: 1120px;
+    height: 16px;
+    border-top: 2px dashed rgba(255, 216, 2, 0.65);
+    border-bottom: 2px dashed rgba(255, 216, 2, 0.65);
+    justify-content: center;
+    gap: 14px;
+    font-size: 9px;
+    color: var(--ak-yellow);
+    letter-spacing: 0.06em;
+    position: relative;
+  }
+  .seam-active-span {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 740px;
+    top: -1px;
+    bottom: -1px;
+    background: repeating-linear-gradient(-45deg, rgba(255, 216, 2, 0.24) 0 5px, rgba(17, 19, 21, 0.35) 5px 10px);
+    border-left: 2px solid var(--ak-yellow);
+    border-right: 2px solid var(--ak-yellow);
+    pointer-events: none;
+  }
+  .seam-label-top { position: relative; z-index: 2; }
+
+  .monitor-frame {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid #3C4650;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+    user-select: none;
+  }
+  .monitor-frame.single { border-top: none; }
+
+  .desktop-work {
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 18% 24%, rgba(0, 122, 168, 0.22), transparent 45%),
+      radial-gradient(circle at 82% 70%, rgba(36, 48, 60, 0.55), transparent 52%),
+      linear-gradient(135deg, #1E252D 0%, #151A20 55%, #11151A 100%);
+  }
+  .desktop-work::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 48px 48px;
+    pointer-events: none;
+  }
+
+  .stage-scaler[data-bg="light"] .desktop-work {
+    background: linear-gradient(180deg, #F5F6F4 0%, #ECEEEA 100%);
+  }
+  .stage-scaler[data-bg="light"] .desktop-work::before {
+    background-image:
+      linear-gradient(rgba(17, 19, 21, 0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(17, 19, 21, 0.04) 1px, transparent 1px);
+  }
+
+  .mon-tag {
+    position: absolute;
+    left: 12px;
+    top: 10px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: rgba(232, 236, 239, 0.54);
+    background: rgba(17, 19, 21, 0.4);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 2px 7px;
+    pointer-events: none;
+  }
+  .stage-scaler[data-bg="light"] .mon-tag {
+    color: rgba(23, 26, 29, 0.6);
+    background: rgba(255, 255, 255, 0.78);
+    border-color: rgba(17, 19, 21, 0.14);
+  }
+
+  .mock-win {
+    position: absolute;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(16, 20, 24, 0.42);
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+  }
+  .stage-scaler[data-bg="light"] .mock-win {
+    border-color: rgba(17, 19, 21, 0.12);
+    background: rgba(255, 255, 255, 0.8);
+  }
+  .mock-win-bar {
+    height: 22px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    color: rgba(232, 236, 239, 0.46);
+  }
+  .stage-scaler[data-bg="light"] .mock-win-bar {
+    border-bottom-color: rgba(17, 19, 21, 0.08);
+    color: rgba(23, 26, 29, 0.5);
+  }
+  .mock-win-body {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: rgba(232, 236, 239, 0.22);
+  }
+  .stage-scaler[data-bg="light"] .mock-win-body { color: rgba(23, 26, 29, 0.2); }
+  .mock-line { height: 6px; background: currentColor; }
+
+  .win-taskbar {
+    background: rgba(22, 26, 30, 0.95);
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: #C7CFD6;
+  }
+  .tb-center { display: flex; gap: 7px; margin: 0 auto; padding-left: 48px; }
+  .tb-icon {
+    width: 22px; height: 22px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 9.5px;
+  }
+  .tb-icon.active { border-bottom: 2px solid var(--ak-blue); }
+
+  /* =====================================================================
+   *  Hazard Stripe Pattern Helpers
+   * ===================================================================== */
+  .hazard-caution { background: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 4px, var(--ak-ink) 4px 8px); }
+  .hazard-unread  { background: repeating-linear-gradient(-45deg, var(--ak-blue) 0 4px, #1B2229 4px 8px); }
+  .hazard-standby { background: repeating-linear-gradient(-45deg, #8B9398 0 4px, #242A30 4px 8px); }
+
+  .sig-dot {
+    width: 6px; height: 6px;
+    display: inline-block;
+    flex-shrink: 0;
+    background: var(--shell-signal);
+  }
+
+  /* =====================================================================
+   *  AK/UI Docked Shell (Silent / Standby / Expanded)
+   * ===================================================================== */
+  #ak-shell {
+    position: absolute;
+    z-index: 60;
+    --sh-off: 4px;
+    touch-action: none;
+    user-select: none;
+    transition: opacity calc(90ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  #ak-shell.is-settling {
+    transition:
+      left calc(180ms * var(--motion-scale)) var(--ease-op),
+      top calc(180ms * var(--motion-scale)) var(--ease-op),
+      right calc(180ms * var(--motion-scale)) var(--ease-op),
+      bottom calc(180ms * var(--motion-scale)) var(--ease-op),
+      opacity calc(120ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  #ak-shell[data-tone="caution"] {
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --shell-outline: var(--ak-outline-caution);
+  }
+  #ak-shell[data-tone="unread"] {
+    --shell-signal: var(--ak-blue);
+    --shell-signal-text: var(--ak-blue-paper);
+    --shell-outline: var(--ak-outline);
+  }
+  #ak-shell[data-tone="standby"] {
+    --shell-signal: var(--ak-gray);
+    --shell-signal-text: #525B61;
+    --shell-outline: var(--ak-outline);
+  }
+
+  #ak-shell.is-dragging {
+    --sh-off: 6px;
+    --shell-outline: #111315 !important;
+  }
+
+  #ak-shell.is-detached-hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #ak-shell::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    background: rgba(17, 19, 21, 0.28);
+    clip-path: var(--shell-clip);
+  }
+  .stage-scaler[data-bg="light"] #ak-shell::before { background: rgba(17, 19, 21, 0.18); }
+
+  #ak-shell[data-dock="right"] {
+    --shell-clip: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
+    --shell-clip-inner: polygon(12.8px 0, 100% 0, 100% 100%, 0 100%, 0 12.8px);
+  }
+  #ak-shell[data-dock="right"]::before { top: var(--sh-off); bottom: calc(var(--sh-off) * -1); left: calc(var(--sh-off) * -1); right: 0; }
+
+  #ak-shell[data-dock="left"] {
+    --shell-clip: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, calc(100% - 12.8px) 0, 100% 12.8px, 100% 100%, 0 100%);
+  }
+  #ak-shell[data-dock="left"]::before { top: var(--sh-off); bottom: calc(var(--sh-off) * -1); left: 0; right: calc(var(--sh-off) * -1); }
+
+  #ak-shell[data-dock="top"] {
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 12.8px 100%, 0 calc(100% - 12.8px));
+  }
+  #ak-shell[data-dock="top"]::before { top: 0; bottom: calc(var(--sh-off) * -1); left: calc(var(--sh-off) * -0.85); right: calc(var(--sh-off) * 0.85); }
+
+  #ak-shell[data-dock="bottom"] {
+    --shell-clip: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
+    --shell-clip-inner: polygon(12.8px 0, 100% 0, 100% 100%, 0 100%, 0 12.8px);
+  }
+  #ak-shell[data-dock="bottom"]::before { top: calc(var(--sh-off) * -1); bottom: 0; left: calc(var(--sh-off) * -0.85); right: calc(var(--sh-off) * 0.85); }
+
+  #ak-shell[data-state="silent"] {
+    --sh-off: 2px;
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  }
+
+  #ak-shell[data-dock="right"][data-state="standby"] {
+    --shell-clip: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    --shell-clip-inner: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px);
+  }
+  #ak-shell[data-dock="left"][data-state="standby"] {
+    --shell-clip: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, calc(100% - 6.8px) 0, 100% 6.8px, 100% 100%, 0 100%);
+  }
+  #ak-shell[data-dock="top"][data-state="standby"] {
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 6.8px 100%, 0 calc(100% - 6.8px));
+  }
+  #ak-shell[data-dock="bottom"][data-state="standby"] {
+    --shell-clip: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    --shell-clip-inner: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px);
+  }
+
+  #ak-shell-border {
+    position: absolute;
+    inset: 0;
+    background: var(--shell-outline);
+    clip-path: var(--shell-clip);
+  }
+
+  #ak-shell-body {
+    position: absolute;
+    inset: 2px;
+    background: var(--ak-canvas);
+    clip-path: var(--shell-clip-inner);
+    overflow: hidden;
+  }
+  #ak-shell[data-dock="right"] #ak-shell-body { right: 0; }
+  #ak-shell[data-dock="left"] #ak-shell-body { left: 0; }
+  #ak-shell[data-dock="top"] #ak-shell-body { top: 0; }
+  #ak-shell[data-dock="bottom"] #ak-shell-body { bottom: 0; }
+
+  .state-view { position: absolute; inset: 0; display: none; }
+  #ak-shell[data-state="silent"] .view-silent { display: flex; }
+  #ak-shell[data-state="standby"] .view-standby { display: flex; }
+  #ak-shell[data-state="expanded"] .view-expanded { display: flex; }
+
+  #ak-shell[data-dock="right"].play-drop-wipe #ak-shell-body { animation: wipe-r calc(170ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell[data-dock="left"].play-drop-wipe #ak-shell-body { animation: wipe-l calc(170ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell[data-dock="top"].play-drop-wipe #ak-shell-body { animation: wipe-t calc(170ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell[data-dock="bottom"].play-drop-wipe #ak-shell-body { animation: wipe-b calc(170ms * var(--motion-scale)) var(--ease-op) both; }
+
+  @keyframes wipe-r { 0% { clip-path: inset(0 0 0 100%); } 100% { clip-path: inset(0); } }
+  @keyframes wipe-l { 0% { clip-path: inset(0 100% 0 0); } 100% { clip-path: inset(0); } }
+  @keyframes wipe-t { 0% { clip-path: inset(0 0 100% 0); } 100% { clip-path: inset(0); } }
+  @keyframes wipe-b { 0% { clip-path: inset(100% 0 0 0); } 100% { clip-path: inset(0); } }
+
+  /* Persisted offset anchor tick shown when Expanded panel is clamped */
+  .exp-anchor-tick {
+    position: absolute;
+    pointer-events: none;
+    background: var(--shell-signal);
+    border: 1px solid #111315;
+    z-index: 92;
+    display: none;
+  }
+  .exp-anchor-tick.visible { display: block; }
+
+  /* Outset op-lock calibration reticles */
+  .lock-reticles {
+    position: absolute;
+    inset: -6px;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(1.22);
+    z-index: 90;
+  }
+  .lock-reticles i {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    border: 0 solid var(--shell-signal);
+  }
+  .lock-reticles .tl { top: 0; left: 0; border-top-width: 2px; border-left-width: 2px; }
+  .lock-reticles .tr { top: 0; right: 0; border-top-width: 2px; border-right-width: 2px; }
+  .lock-reticles .bl { bottom: 0; left: 0; border-bottom-width: 2px; border-left-width: 2px; }
+  .lock-reticles .br { bottom: 0; right: 0; border-bottom-width: 2px; border-right-width: 2px; }
+
+  .lock-reticles.is-locked-steady {
+    opacity: 1;
+    transform: scale(1);
+    animation: op-lock-in calc(200ms * var(--motion-scale)) var(--ease-op) both;
+  }
+  .lock-reticles.is-pulse-once {
+    animation: op-lock-pulse calc(260ms * var(--motion-scale)) var(--ease-op) both;
+  }
+
+  @keyframes op-lock-in {
+    0% { opacity: 0; transform: scale(1.22); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  @keyframes op-lock-pulse {
+    0% { opacity: 0; transform: scale(1.22); }
+    45% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1); }
+  }
+
+  /* ---- SILENT ---- */
+  .view-silent {
+    background: var(--ak-paper);
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    position: relative;
+  }
+  .silent-spine { position: absolute; background: var(--ak-graphite); }
+  #ak-shell[data-dock="right"] .silent-spine { top: 0; bottom: 0; right: 0; width: 3px; }
+  #ak-shell[data-dock="left"] .silent-spine { top: 0; bottom: 0; left: 0; width: 3px; }
+  #ak-shell[data-dock="top"] .silent-spine { top: 0; left: 0; right: 0; height: 3px; }
+  #ak-shell[data-dock="bottom"] .silent-spine { bottom: 0; left: 0; right: 0; height: 3px; }
+
+  .silent-ticks { display: flex; gap: 4px; }
+  .silent-ticks i { display: block; background: var(--ak-outline); opacity: 0.65; }
+  #ak-shell[data-dock="right"] .silent-ticks,
+  #ak-shell[data-dock="left"] .silent-ticks { flex-direction: column; }
+  #ak-shell[data-dock="right"] .silent-ticks i,
+  #ak-shell[data-dock="left"] .silent-ticks i { width: 2px; height: 7px; }
+  #ak-shell[data-dock="top"] .silent-ticks,
+  #ak-shell[data-dock="bottom"] .silent-ticks { flex-direction: row; }
+  #ak-shell[data-dock="top"] .silent-ticks i,
+  #ak-shell[data-dock="bottom"] .silent-ticks i { width: 8px; height: 2px; }
+
+  .silent-dwell-bar {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 2px;
+    background: var(--ak-yellow);
+    transform-origin: left center;
+    transform: scaleX(0);
+    display: none;
+  }
+  #ak-shell[data-dock="top"][data-mon="m2"] .silent-dwell-bar { display: block; }
+
+  /* ---- STANDBY (reused class styles for Concept C live pre-dock slider) ---- */
+  .view-standby {
+    background: var(--ak-paper);
+    cursor: grab;
+    position: relative;
+    overflow: hidden;
+  }
+  #ak-shell[data-tone="caution"] .view-standby,
+  .edge-live-slider[data-tone="caution"] { background: var(--ak-paper-caution); }
+  #ak-shell.is-dragging .view-standby { cursor: grabbing; }
+
+  .sb-v {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; position: relative;
+  }
+  .sb-v-rail {
+    position: absolute; top: 0; bottom: 0; width: 3px;
+    background: var(--shell-signal); z-index: 3;
+    transition: width 120ms var(--ease-standard);
+  }
+  #ak-shell[data-dock="right"] .sb-v-rail,
+  .edge-live-slider[data-dock="right"] .sb-v-rail { left: 0; }
+  #ak-shell[data-dock="left"] .sb-v-rail,
+  .edge-live-slider[data-dock="left"] .sb-v-rail { right: 0; }
+  #ak-shell.is-dragging .sb-v-rail { width: 5px; }
+
+  .sb-v-hz { height: 14px; flex-shrink: 0; }
+  .sb-v-bay {
+    height: 46px; background: var(--ak-graphite);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), 0 100%);
+    padding-bottom: 5px; position: relative; overflow: hidden;
+  }
+  .sb-v-bay::after, .sb-h-bay::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(105deg, transparent 36%, rgba(255,255,255,0.34) 50%, transparent 64%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+  }
+  #ak-shell:hover .sb-v-bay::after,
+  #ak-shell:hover .sb-h-bay::after,
+  #ak-shell.play-sheen .sb-v-bay::after,
+  #ak-shell.play-sheen .sb-h-bay::after {
+    animation: sheen-sweep calc(420ms * var(--motion-scale)) var(--ease-emph) both;
+  }
+  @keyframes sheen-sweep {
+    0% { background-position: 150% 0; }
+    100% { background-position: -50% 0; }
+  }
+
+  .sb-v-count {
+    font-family: var(--ak-font-mono); font-size: 14px; font-weight: 800; line-height: 1;
+    color: var(--shell-signal);
+  }
+  #ak-shell[data-tone="standby"] .sb-v-count,
+  .edge-live-slider[data-tone="standby"] .sb-v-count { color: #DCE2E8; }
+
+  .sb-v-tag {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 5px 0 6px;
+  }
+  #ak-shell[data-dock="right"] .sb-v-tag,
+  .edge-live-slider[data-dock="right"] .sb-v-tag { padding-left: 3px; }
+  #ak-shell[data-dock="left"] .sb-v-tag,
+  .edge-live-slider[data-dock="left"] .sb-v-tag { padding-right: 3px; }
+
+  .sb-v-code {
+    font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800;
+    color: var(--shell-signal-text);
+  }
+  .sb-chev {
+    font-family: var(--ak-font-mono); font-size: 14px; font-weight: 800; line-height: 1;
+    color: var(--ak-text);
+  }
+
+  .micro-grip {
+    display: flex; gap: 2px; opacity: 0; pointer-events: none;
+    transition: opacity 140ms var(--ease-standard);
+  }
+  .micro-grip i { display: block; background: rgba(38, 44, 51, 0.55); }
+  #ak-shell:hover .micro-grip,
+  #ak-shell.is-dragging .micro-grip { opacity: 1; }
+  .sb-v .micro-grip { flex-direction: column; gap: 2px; margin: 1px 0; }
+  .sb-v .micro-grip i { width: 8px; height: 1.5px; }
+  .sb-h .micro-grip { flex-direction: row; gap: 2px; margin-right: 4px; }
+  .sb-h .micro-grip i { width: 1.5px; height: 8px; }
+
+  .sb-h {
+    width: 100%; height: 100%;
+    display: none; align-items: stretch; position: relative;
+  }
+  .sb-h-rail {
+    position: absolute; left: 0; right: 0; height: 3px;
+    background: var(--shell-signal); z-index: 3;
+    transition: height 120ms var(--ease-standard);
+  }
+  #ak-shell[data-dock="top"] .sb-h-rail,
+  .edge-live-slider[data-dock="top"] .sb-h-rail { bottom: 0; }
+  #ak-shell[data-dock="bottom"] .sb-h-rail,
+  .edge-live-slider[data-dock="bottom"] .sb-h-rail { top: 0; }
+  #ak-shell.is-dragging .sb-h-rail { height: 5px; }
+
+  .sb-h-main {
+    flex: 1; display: flex; align-items: center; gap: 5px; padding: 0 6px 0 8px; min-width: 0;
+  }
+  #ak-shell[data-dock="top"] .sb-h-main,
+  .edge-live-slider[data-dock="top"] .sb-h-main { padding-bottom: 3px; }
+  #ak-shell[data-dock="bottom"] .sb-h-main,
+  .edge-live-slider[data-dock="bottom"] .sb-h-main { padding-top: 3px; }
+  .sb-h-label {
+    font-family: var(--ak-font-mono); font-size: 9.5px; font-weight: 800;
+    color: var(--shell-signal-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sb-h-bay {
+    width: 60px; flex-shrink: 0; background: var(--ak-graphite);
+    display: flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 0 11px 0 9px;
+    clip-path: polygon(9px 0, 100% 0, 100% 100%, 0 100%);
+    position: relative; overflow: hidden;
+  }
+  .sb-h-count {
+    font-family: var(--ak-font-mono); font-size: 12px; font-weight: 800; color: var(--shell-signal);
+  }
+  #ak-shell[data-tone="standby"] .sb-h-count,
+  .edge-live-slider[data-tone="standby"] .sb-h-count { color: #DCE2E8; }
+  .sb-h-bay .sb-chev { color: #F3F4EF; font-size: 12px; }
+  .sb-h-hz { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; }
+
+  #ak-shell[data-dock="top"] .sb-v,
+  #ak-shell[data-dock="bottom"] .sb-v,
+  .edge-live-slider[data-dock="top"] .sb-v,
+  .edge-live-slider[data-dock="bottom"] .sb-v { display: none; }
+  #ak-shell[data-dock="top"] .sb-h,
+  #ak-shell[data-dock="bottom"] .sb-h,
+  .edge-live-slider[data-dock="top"] .sb-h,
+  .edge-live-slider[data-dock="bottom"] .sb-h { display: flex; }
+
+  /* ---- EXPANDED ---- */
+  .view-expanded {
+    flex-direction: column;
+    background:
+      linear-gradient(var(--ak-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--ak-grid-line) 1px, transparent 1px),
+      var(--ak-canvas);
+    background-size: 20px 20px;
+  }
+  #ak-shell[data-dock="bottom"] .view-expanded { flex-direction: column-reverse; }
+
+  .exp-header {
+    height: 46px; flex-shrink: 0;
+    background: var(--ak-paper);
+    border-bottom: 1px solid var(--ak-hairline);
+    display: flex; align-items: stretch; cursor: pointer; position: relative;
+  }
+  #ak-shell[data-tone="caution"] .exp-header { background: var(--ak-paper-caution); }
+  #ak-shell[data-dock="bottom"] .exp-header { border-bottom: none; border-top: 1px solid var(--ak-hairline); }
+  #ak-shell[data-dock="left"] .exp-header { flex-direction: row-reverse; }
+  body[data-drag-header="true"] .exp-header { cursor: grab; }
+  .exp-h-rail { width: 4px; background: var(--shell-signal); flex-shrink: 0; }
+  .exp-h-title {
+    flex: 1; padding: 0 10px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  }
+  #ak-shell[data-dock="left"] .exp-h-title { align-items: flex-end; }
+  .exp-kicker {
+    display: flex; align-items: center; gap: 5px;
+    font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800; color: var(--ak-meta);
+  }
+  .exp-title {
+    font-family: var(--ak-font-command); font-size: 14px; font-weight: 900; color: var(--ak-text);
+  }
+  .exp-bay {
+    width: 102px; flex-shrink: 0; background: var(--ak-graphite);
+    display: flex; align-items: stretch; justify-content: space-between;
+    padding-left: 16px;
+    clip-path: polygon(12px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #ak-shell[data-dock="left"] .exp-bay {
+    flex-direction: row-reverse; padding-left: 0; padding-right: 16px;
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 100%, 0 100%);
+  }
+  .exp-bay-m { display: flex; flex-direction: column; justify-content: center; line-height: 1; }
+  .exp-bay-num { font-family: var(--ak-font-mono); font-size: 19px; font-weight: 800; color: var(--shell-signal); }
+  #ak-shell[data-tone="standby"] .exp-bay-num { color: #DCE2E8; }
+  .exp-bay-lbl { font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800; color: var(--shell-signal); margin-top: 2px; }
+  .exp-bay-hz { width: 28px; clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%); }
+  #ak-shell[data-dock="left"] .exp-bay-hz { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%); }
+
+  .exp-list {
+    flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 7px; overflow: hidden;
+  }
+  .exp-card {
+    background: var(--ak-paper-bright);
+    border: 1px solid #3E454C;
+    border-left: 4px solid var(--ak-blue);
+    padding: 6px 8px;
+    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+  }
+  .exp-card.is-caution { background: var(--ak-paper-caution); border-color: var(--ak-yellow-border); border-left-color: var(--ak-yellow); }
+  .exp-card.is-read { background: #E2E5E0; border-color: #C2C7C2; border-left-color: var(--ak-gray); opacity: 0.78; }
+  .exp-card-code { font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800; color: var(--ak-blue-paper); }
+  .exp-card.is-caution .exp-card-code { color: var(--ak-yellow-text); }
+  .exp-card.is-read .exp-card-code { color: #61696F; }
+  .exp-card-t { font-size: 11.5px; font-weight: 800; color: var(--ak-text); margin: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exp-card-b { font-family: var(--ak-font-mono); font-size: 9.5px; color: var(--ak-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .exp-footer {
+    height: 22px; flex-shrink: 0;
+    background: #DADED8;
+    border-bottom: 2px solid var(--shell-signal);
+    padding: 0 9px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--ak-font-mono); font-size: 9px; font-weight: 700; color: var(--ak-text);
+  }
+  #ak-shell[data-dock="bottom"] .exp-footer { border-bottom: none; border-top: 2px solid var(--shell-signal); }
+  .footer-led { display: inline-block; width: 5px; height: 5px; background: var(--ak-green); margin-right: 5px; vertical-align: middle; }
+
+  /* =====================================================================
+   *  Stage A: Local Magnetic Rail Track, Tension Bridge & Coord Tag
+   * ===================================================================== */
+  .drag-rail {
+    position: absolute;
+    pointer-events: none;
+    z-index: 52;
+    background: rgba(233, 235, 231, 0.84);
+    border: 1px solid rgba(17, 19, 21, 0.28);
+    display: none;
+  }
+  .drag-rail.visible { display: block; }
+  .drag-rail.vertical {
+    width: 6px;
+    background-image: repeating-linear-gradient(180deg, rgba(17, 19, 21, 0.36) 0 1px, transparent 1px 12px);
+  }
+  .drag-rail.horizontal {
+    height: 6px;
+    background-image: repeating-linear-gradient(90deg, rgba(17, 19, 21, 0.36) 0 1px, transparent 1px 12px);
+  }
+  .drag-rail-active { position: absolute; background: var(--shell-signal); }
+  .drag-rail-wake { position: absolute; pointer-events: none; background: var(--shell-signal); opacity: 0; }
+  .drag-rail-notch { position: absolute; width: 0; height: 0; pointer-events: none; }
+
+  .tension-bridge {
+    position: absolute;
+    pointer-events: none;
+    z-index: 54;
+    display: none;
+    --tb-color: var(--shell-signal);
+  }
+  .tension-bridge.visible { display: block; }
+  .tension-bridge i {
+    position: absolute;
+    display: block;
+    background: repeating-linear-gradient(90deg, var(--tb-color) 0 3px, transparent 3px 5px);
+  }
+  .tension-bridge.vertical-bridge i {
+    background: repeating-linear-gradient(180deg, var(--tb-color) 0 3px, transparent 3px 5px);
+  }
+
+  .clamp-stop {
+    position: absolute;
+    pointer-events: none;
+    z-index: 53;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    color: var(--ak-yellow);
+  }
+  .clamp-stop.visible { display: flex; }
+  .clamp-stop-bar {
+    background: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 3px, var(--ak-ink) 3px 6px);
+    border: 1px solid var(--ak-ink);
+  }
+  .clamp-stop-lbl { background: var(--ak-ink); padding: 1px 4px; }
+
+  .coord-tag {
+    position: absolute;
+    pointer-events: none;
+    z-index: 75;
+    display: none;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px 0 8px;
+    background: var(--ak-graphite);
+    border-left: 3px solid var(--shell-signal);
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #F3F4EF;
+    white-space: nowrap;
+    box-shadow: 3px 3px 0 rgba(17, 19, 21, 0.35);
+    font-variant-numeric: tabular-nums;
+  }
+  .coord-tag.visible { display: flex; }
+  .coord-tag .snap-badge { color: var(--shell-signal); margin-left: 5px; }
+
+  /* =====================================================================
+   *  Shared Reusable Live Mini-Monitor Component
+   * ===================================================================== */
+  .mini-mon-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+  .mini-single-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+  }
+  .mini-dual-wrap {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  .mini-scr {
+    position: relative;
+    background: #252D36;
+    border: 1px solid #667079;
+  }
+  .mini-scr.is-dim {
+    opacity: 0.44;
+    border-color: #4E565E;
+  }
+  .mini-scr.is-target {
+    opacity: 1;
+    border-color: #B4BEC7;
+    background: #2F3944;
+  }
+  .mini-stand { width: 10px; height: 2px; background: #667079; }
+
+  .mini-edge { position: absolute; display: block; background: transparent; }
+  .mini-edge.e-r { right: -1px; top: -1px; bottom: -1px; width: 2px; }
+  .mini-edge.e-l { left: -1px; top: -1px; bottom: -1px; width: 2px; }
+  .mini-edge.e-t { top: -1px; left: -1px; right: -1px; height: 2px; }
+  .mini-edge.e-b { bottom: -1px; left: -1px; right: -1px; height: 2px; }
+
+  .mini-scr[data-edge="right"] .e-r,
+  .mini-scr[data-edge="left"] .e-l,
+  .mini-scr[data-edge="top"] .e-t,
+  .mini-scr[data-edge="bottom"] .e-b {
+    background: var(--car-signal, #FFD802);
+  }
+  .mini-thumb {
+    position: absolute;
+    background: var(--car-signal, #FFD802);
+    display: none;
+  }
+  .mini-scr[data-edge] .mini-thumb { display: block; }
+
+  /* Size presets per concept */
+  .mini-sz-pod .mini-single-wrap .mini-scr { width: 28px; height: 19px; }
+  .mini-sz-pod .mini-dual-wrap .mini-scr.m1 { width: 32px; height: 11px; }
+  .mini-sz-pod .mini-dual-wrap .mini-scr.m2 { width: 22px; height: 12px; }
+
+  .mini-sz-oct .mini-single-wrap .mini-scr { width: 38px; height: 24px; }
+  .mini-sz-oct .mini-dual-wrap .mini-scr.m1 { width: 42px; height: 13px; }
+  .mini-sz-oct .mini-dual-wrap .mini-scr.m2 { width: 28px; height: 14px; }
+
+  .mini-sz-con .mini-single-wrap .mini-scr { width: 32px; height: 21px; }
+  .mini-sz-con .mini-dual-wrap .mini-scr.m1 { width: 34px; height: 11px; }
+  .mini-sz-con .mini-dual-wrap .mini-scr.m2 { width: 24px; height: 12px; }
+
+  /* =====================================================================
+   *  Stage B: Edge Preview HWND (Morph Socket / Platen Caliper / Beacon Live)
+   * ===================================================================== */
+  #edge-preview {
+    position: absolute;
+    pointer-events: none;
+    z-index: 58;
+    display: none;
+    --car-signal: var(--ak-yellow);
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --ghost-readout: #111315;
+  }
+  #edge-preview.visible { display: block; }
+
+  /* Debug Win32 Layered HWND Bounding Box */
+  .hwnd-debug-box {
+    position: absolute;
+    pointer-events: none;
+    border: 1px dashed #22BBFF;
+    background: rgba(34, 187, 255, 0.045);
+    display: none;
+    z-index: 120;
+  }
+  html[data-debug-hwnd="true"] .hwnd-debug-box { display: block; }
+  .hwnd-debug-lbl {
+    position: absolute;
+    top: -15px;
+    left: -1px;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    color: #111315;
+    background: #22BBFF;
+    padding: 0 4px;
+    line-height: 14px;
+    white-space: nowrap;
+  }
+  .hwnd-debug-box.align-right .hwnd-debug-lbl { left: auto; right: -1px; }
+  .hwnd-debug-box.align-bottom .hwnd-debug-lbl { top: auto; bottom: -15px; }
+
+  #edge-hwnd-debug {
+    inset: -12px;
+  }
+
+  .seam-badge {
+    position: absolute;
+    display: none;
+    background: #FFF9DC;
+    color: #7A6300;
+    border: 1px solid #B89000;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 64;
+    box-shadow: 2px 2px 0 rgba(17, 19, 21, 0.28);
+  }
+  .seam-badge.visible { display: block; }
+
+  /* --- Edge Preview: Concept A (1:1 Recessed Mechanical Receiver Socket) --- */
+  .ep-socket {
+    display: none;
+    position: relative;
+    width: 100%; height: 100%;
+    background:
+      linear-gradient(rgba(17, 19, 21, 0.06) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(17, 19, 21, 0.06) 1px, transparent 1px),
+      rgba(225, 228, 223, 0.9);
+    background-size: 12px 12px;
+    border: 1.5px solid #111315;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    color: #111315;
+    text-align: center;
+    line-height: 1.25;
+  }
+  #edge-preview[data-concept="morph"] .ep-socket { display: flex; }
+  #edge-preview[data-prox="true"] .ep-socket {
+    border-color: var(--car-signal);
+    background-color: rgba(255, 249, 220, 0.92);
+  }
+  #edge-preview[data-prox="true"][data-tone="unread"] .ep-socket {
+    background-color: rgba(226, 243, 252, 0.92);
+  }
+  #edge-preview[data-prox="true"][data-tone="standby"] .ep-socket {
+    background-color: rgba(233, 235, 231, 0.92);
+  }
+  #edge-preview[data-dock="right"] .ep-socket {
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    flex-direction: column;
+    border-right-width: 0;
+  }
+  #edge-preview[data-dock="left"] .ep-socket {
+    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+    flex-direction: column;
+    border-left-width: 0;
+  }
+  #edge-preview[data-dock="top"] .ep-socket {
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    border-top-width: 0;
+  }
+  #edge-preview[data-dock="bottom"] .ep-socket {
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    border-bottom-width: 0;
+  }
+
+  /* 3 Matching Notched Alignment Cutouts on Receiver Wall Rail */
+  .ep-socket-rail {
+    position: absolute;
+    background: var(--car-signal);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .ep-socket-rail i {
+    display: block;
+    background: #111315;
+  }
+  #edge-preview[data-dock="right"] .ep-socket-rail {
+    right: 0; top: 0; bottom: 0; width: 4.5px; flex-direction: column; padding: 18px 0;
+  }
+  #edge-preview[data-dock="left"] .ep-socket-rail {
+    left: 0; top: 0; bottom: 0; width: 4.5px; flex-direction: column; padding: 18px 0;
+  }
+  #edge-preview[data-dock="right"] .ep-socket-rail i,
+  #edge-preview[data-dock="left"] .ep-socket-rail i { width: 4.5px; height: 8px; }
+  #edge-preview[data-dock="top"] .ep-socket-rail {
+    top: 0; left: 0; right: 0; height: 4.5px; flex-direction: row; padding: 0 32px;
+  }
+  #edge-preview[data-dock="bottom"] .ep-socket-rail {
+    bottom: 0; left: 0; right: 0; height: 4.5px; flex-direction: row; padding: 0 32px;
+  }
+  #edge-preview[data-dock="top"] .ep-socket-rail i,
+  #edge-preview[data-dock="bottom"] .ep-socket-rail i { width: 8px; height: 4.5px; }
+
+  /* --- Edge Preview: Concept B (Magnetic Caliper Guide Bed) --- */
+  .ep-caliper {
+    display: none;
+    position: relative;
+    width: 100%; height: 100%;
+    background:
+      linear-gradient(rgba(17, 19, 21, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(17, 19, 21, 0.05) 1px, transparent 1px),
+      rgba(243, 244, 239, 0.72);
+    background-size: 14px 14px;
+    border: 1px dashed rgba(17, 19, 21, 0.45);
+    align-items: center;
+    justify-content: center;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    color: #111315;
+    text-align: center;
+    line-height: 1.25;
+  }
+  #edge-preview[data-concept="platen"] .ep-caliper { display: flex; }
+  .ep-caliper-rail {
+    position: absolute;
+    background: var(--car-signal);
+  }
+  #edge-preview[data-dock="right"] .ep-caliper-rail { right: 0; top: 0; bottom: 0; width: 4px; }
+  #edge-preview[data-dock="left"] .ep-caliper-rail { left: 0; top: 0; bottom: 0; width: 4px; }
+  #edge-preview[data-dock="top"] .ep-caliper-rail { top: 0; left: 0; right: 0; height: 4px; }
+  #edge-preview[data-dock="bottom"] .ep-caliper-rail { bottom: 0; left: 0; right: 0; height: 4px; }
+
+  .ep-jaw {
+    position: absolute;
+    background: #111315;
+    transition: transform 140ms var(--ease-op);
+  }
+  #edge-preview[data-dock="right"] .ep-jaw,
+  #edge-preview[data-dock="left"] .ep-jaw { width: 14px; height: 4px; }
+  #edge-preview[data-dock="right"] .ep-jaw.j1 { right: 0; top: 14px; }
+  #edge-preview[data-dock="right"] .ep-jaw.j2 { right: 0; bottom: 14px; }
+  #edge-preview[data-dock="left"] .ep-jaw.j1 { left: 0; top: 14px; }
+  #edge-preview[data-dock="left"] .ep-jaw.j2 { left: 0; bottom: 14px; }
+  #edge-preview[data-dock="right"][data-prox="true"] .ep-jaw.j1,
+  #edge-preview[data-dock="left"][data-prox="true"] .ep-jaw.j1 { transform: translateY(3px); background: var(--car-signal); }
+  #edge-preview[data-dock="right"][data-prox="true"] .ep-jaw.j2,
+  #edge-preview[data-dock="left"][data-prox="true"] .ep-jaw.j2 { transform: translateY(-3px); background: var(--car-signal); }
+
+  #edge-preview[data-dock="top"] .ep-jaw,
+  #edge-preview[data-dock="bottom"] .ep-jaw { width: 4px; height: 12px; }
+  #edge-preview[data-dock="top"] .ep-jaw.j1 { top: 0; left: 46px; }
+  #edge-preview[data-dock="top"] .ep-jaw.j2 { top: 0; right: 46px; }
+  #edge-preview[data-dock="bottom"] .ep-jaw.j1 { bottom: 0; left: 46px; }
+  #edge-preview[data-dock="bottom"] .ep-jaw.j2 { bottom: 0; right: 46px; }
+  #edge-preview[data-dock="top"][data-prox="true"] .ep-jaw.j1,
+  #edge-preview[data-dock="bottom"][data-prox="true"] .ep-jaw.j1 { transform: translateX(3px); background: var(--car-signal); }
+  #edge-preview[data-dock="top"][data-prox="true"] .ep-jaw.j2,
+  #edge-preview[data-dock="bottom"][data-prox="true"] .ep-jaw.j2 { transform: translateX(-3px); background: var(--car-signal); }
+
+  /* --- Edge Preview: Concept C (Live Solid Pre-Docked Standby Slider + Local Wall Rail) --- */
+  .ep-live-wrap {
+    display: none;
+    position: relative;
+    width: 100%; height: 100%;
+  }
+  #edge-preview[data-concept="beacon"] .ep-live-wrap { display: block; }
+
+  .ep-live-ruler {
+    position: absolute;
+    pointer-events: none;
+    background: rgba(233, 235, 231, 0.72);
+    border: 1px solid rgba(17, 19, 21, 0.25);
+  }
+  #edge-preview[data-dock="right"] .ep-live-ruler {
+    right: 0; top: -48px; bottom: -48px; width: 5px;
+    background-image: repeating-linear-gradient(180deg, rgba(17,19,21,0.38) 0 1px, transparent 1px 10px);
+  }
+  #edge-preview[data-dock="left"] .ep-live-ruler {
+    left: 0; top: -48px; bottom: -48px; width: 5px;
+    background-image: repeating-linear-gradient(180deg, rgba(17,19,21,0.38) 0 1px, transparent 1px 10px);
+  }
+  #edge-preview[data-dock="top"] .ep-live-ruler {
+    top: 0; left: -48px; right: -48px; height: 5px;
+    background-image: repeating-linear-gradient(90deg, rgba(17,19,21,0.38) 0 1px, transparent 1px 10px);
+  }
+  #edge-preview[data-dock="bottom"] .ep-live-ruler {
+    bottom: 0; left: -48px; right: -48px; height: 5px;
+    background-image: repeating-linear-gradient(90deg, rgba(17,19,21,0.38) 0 1px, transparent 1px 10px);
+  }
+
+  .ep-live-wake {
+    position: absolute;
+    background: var(--car-signal);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .edge-live-slider {
+    width: 100%; height: 100%;
+    position: relative;
+    background: var(--ak-paper);
+    border: 2px solid #111315;
+    overflow: hidden;
+    box-shadow: -3px 4px 0 rgba(17, 19, 21, 0.28);
+  }
+  .edge-live-slider[data-dock="right"] {
+    border-right-width: 0;
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+  }
+  .edge-live-slider[data-dock="left"] {
+    border-left-width: 0;
+    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+    box-shadow: 3px 4px 0 rgba(17, 19, 21, 0.28);
+  }
+  .edge-live-slider[data-dock="top"] {
+    border-top-width: 0;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    box-shadow: 3px 4px 0 rgba(17, 19, 21, 0.28);
+  }
+  .edge-live-slider[data-dock="bottom"] {
+    border-bottom-width: 0;
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    box-shadow: 3px -3px 0 rgba(17, 19, 21, 0.28);
+  }
+  .edge-live-slider.play-wipe-r { animation: wipe-r calc(160ms * var(--motion-scale)) var(--ease-op) both; }
+  .edge-live-slider.play-wipe-l { animation: wipe-l calc(160ms * var(--motion-scale)) var(--ease-op) both; }
+  .edge-live-slider.play-wipe-t { animation: wipe-t calc(160ms * var(--motion-scale)) var(--ease-op) both; }
+  .edge-live-slider.play-wipe-b { animation: wipe-b calc(160ms * var(--motion-scale)) var(--ease-op) both; }
+
+  .ep-live-tab {
+    position: absolute;
+    background: var(--ak-graphite);
+    color: #F3F4EF;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-left: 3px solid var(--car-signal);
+    white-space: nowrap;
+    box-shadow: 2px 2px 0 rgba(17, 19, 21, 0.35);
+    font-variant-numeric: tabular-nums;
+  }
+  #edge-preview[data-dock="right"] .ep-live-tab { right: 40px; top: 50%; transform: translateY(-50%); }
+  #edge-preview[data-dock="left"] .ep-live-tab  { left: 40px; top: 50%; transform: translateY(-50%); }
+  #edge-preview[data-dock="top"] .ep-live-tab   { top: 36px; left: 50%; transform: translateX(-50%); }
+  #edge-preview[data-dock="bottom"] .ep-live-tab{ bottom: 36px; left: 50%; transform: translateX(-50%); }
+
+  /* =====================================================================
+   *  Stage B: Carrier HWND (Fixed-size Viewport Wrapper for Each Concept)
+   * ===================================================================== */
+  #carrier-hwnd {
+    position: fixed;
+    left: 0; top: 0;
+    pointer-events: none;
+    z-index: 9990;
+    display: none;
+    transform: translate3d(-600px, -600px, 0);
+    will-change: transform;
+    --car-signal: var(--ak-yellow);
+    --car-stripe-pos: 0px;
+  }
+  #carrier-hwnd.visible { display: block; }
+  #carrier-hwnd[data-concept="morph"]  { width: 248px; height: 216px; }
+  #carrier-hwnd[data-concept="platen"] { width: 188px; height: 188px; }
+  #carrier-hwnd[data-concept="beacon"] { width: 204px; height: 172px; }
+
+  #carrier-hwnd-debug { inset: 0; }
+
+  /* 360° perimeter-cleared tail speed lines inside Carrier HWND */
+  #carrier-speedlines {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 0; height: 0;
+    pointer-events: none;
+    z-index: 1;
+    will-change: transform, opacity;
+  }
+  #carrier-speedlines i {
+    position: absolute;
+    left: 0;
+    height: 1.5px;
+    width: 0;
+    transform-origin: left center;
+  }
+  #carrier-speedlines .sl-1 { top: -9px; background: var(--car-signal); }
+  #carrier-speedlines .sl-2 { top: 0px;  background: #111315; height: 2px; }
+  #carrier-speedlines .sl-3 { top: 9px;  background: var(--car-signal); opacity: 0.85; }
+
+  .concept-stage {
+    position: absolute;
+    inset: 0;
+    display: none;
+  }
+  #carrier-hwnd[data-concept="morph"]  #stage-morph  { display: block; }
+  #carrier-hwnd[data-concept="platen"] #stage-platen { display: block; }
+  #carrier-hwnd[data-concept="beacon"] #stage-beacon { display: block; }
+
+  /* Sheen sweep helper */
+  .car-sheen {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 8;
+    background: linear-gradient(105deg, transparent 32%, rgba(255, 255, 255, 0.72) 50%, transparent 68%);
+    background-size: 260% 100%;
+    background-position: 160% 0;
+    opacity: 0;
+  }
+  .car-sheen.play-sheen {
+    animation: car-sheen-anim calc(240ms * var(--motion-scale)) var(--ease-emph) both;
+  }
+  @keyframes car-sheen-anim {
+    0% { background-position: 160% 0; opacity: 1; }
+    100% { background-position: -60% 0; opacity: 0; }
+  }
+
+  /* =====================================================================
+   *  CONCEPT A: 真态同构换向舱 + 悬臂遥测吊舱 (MORPH-HULL)
+   * ===================================================================== */
+  .morph-ghost {
+    position: absolute;
+    left: 50%; top: 50%;
+    pointer-events: none;
+    opacity: 0;
+    will-change: transform, opacity;
+    transition: width 190ms var(--ease-op), height 190ms var(--ease-op);
+  }
+  #morph-g1 { background: var(--car-signal); border: 1.5px solid #111315; z-index: 2; }
+  #morph-g2 { background: transparent; border: 1.5px solid var(--car-signal); z-index: 1; }
+
+  .morph-svg {
+    position: absolute;
+    inset: 0;
+    width: 248px; height: 216px;
+    pointer-events: none;
+    z-index: 3;
+    overflow: visible;
+  }
+
+  /* 1:1 Isomorphic Slider Hull (34x118 vertical OR 178x30 horizontal) */
+  #morph-hull {
+    position: absolute;
+    left: 50%; top: 50%;
+    z-index: 5;
+    transform-origin: center center;
+    will-change: transform, width, height, filter;
+    transition: width 190ms var(--ease-op), height 190ms var(--ease-op);
+    filter: drop-shadow(5px 6px 0 rgba(17, 19, 21, 0.34));
+  }
+  .morph-hull-outer {
+    width: 100%; height: 100%;
+    background: #111315;
+    position: relative;
+  }
+  .morph-hull-inner {
+    position: absolute;
+    inset: 2px;
+    background: var(--ak-paper);
+    display: flex;
+    overflow: hidden;
+  }
+  #carrier-hwnd[data-tone="caution"] .morph-hull-inner { background: var(--ak-paper-caution); }
+
+  /* Right/Left vertical pillar vs Top/Bottom horizontal beam */
+  #morph-hull[data-dock="right"] { width: 34px; height: 118px; }
+  #morph-hull[data-dock="right"] .morph-hull-outer,
+  #morph-g1[data-dock="right"], #morph-g2[data-dock="right"] { clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px); }
+  #morph-hull[data-dock="right"] .morph-hull-inner { flex-direction: column; padding-right: 4px; clip-path: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px); }
+
+  #morph-hull[data-dock="left"] { width: 34px; height: 118px; }
+  #morph-hull[data-dock="left"] .morph-hull-outer,
+  #morph-g1[data-dock="left"], #morph-g2[data-dock="left"] { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%); }
+  #morph-hull[data-dock="left"] .morph-hull-inner { flex-direction: column; padding-left: 4px; clip-path: polygon(0 0, calc(100% - 6.8px) 0, 100% 6.8px, 100% 100%, 0 100%); }
+
+  #morph-hull[data-dock="top"] { width: 178px; height: 30px; }
+  #morph-hull[data-dock="top"] .morph-hull-outer,
+  #morph-g1[data-dock="top"], #morph-g2[data-dock="top"] { clip-path: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
+  #morph-hull[data-dock="top"] .morph-hull-inner { flex-direction: row; padding-top: 4px; clip-path: polygon(0 0, 100% 0, 100% 100%, 6.8px 100%, 0 calc(100% - 6.8px)); }
+
+  #morph-hull[data-dock="bottom"] { width: 178px; height: 30px; }
+  #morph-hull[data-dock="bottom"] .morph-hull-outer,
+  #morph-g1[data-dock="bottom"], #morph-g2[data-dock="bottom"] { clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px); }
+  #morph-hull[data-dock="bottom"] .morph-hull-inner { flex-direction: row; padding-bottom: 4px; clip-path: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px); }
+
+  /* Full-length 4.5px flush magnetic rail + 3 protruding alignment teeth */
+  .morph-rail {
+    position: absolute;
+    background: var(--car-signal);
+    z-index: 6;
+  }
+  #morph-hull[data-dock="right"] .morph-rail { right: 0; top: 0; bottom: 0; width: 4.5px; }
+  #morph-hull[data-dock="left"] .morph-rail  { left: 0; top: 0; bottom: 0; width: 4.5px; }
+  #morph-hull[data-dock="top"] .morph-rail   { top: 0; left: 0; right: 0; height: 4.5px; }
+  #morph-hull[data-dock="bottom"] .morph-rail{ bottom: 0; left: 0; right: 0; height: 4.5px; }
+
+  .morph-teeth {
+    position: absolute;
+    pointer-events: none;
+    z-index: 7;
+    display: flex;
+    justify-content: space-between;
+  }
+  .morph-teeth i { display: block; background: #111315; }
+  #morph-hull[data-dock="right"] .morph-teeth { right: -3px; top: 18px; bottom: 18px; width: 3px; flex-direction: column; }
+  #morph-hull[data-dock="left"] .morph-teeth  { left: -3px; top: 18px; bottom: 18px; width: 3px; flex-direction: column; }
+  #morph-hull[data-dock="right"] .morph-teeth i, #morph-hull[data-dock="left"] .morph-teeth i { width: 3px; height: 7px; }
+  #morph-hull[data-dock="top"] .morph-teeth   { top: -3px; left: 32px; right: 32px; height: 3px; flex-direction: row; }
+  #morph-hull[data-dock="bottom"] .morph-teeth{ bottom: -3px; left: 32px; right: 32px; height: 3px; flex-direction: row; }
+  #morph-hull[data-dock="top"] .morph-teeth i, #morph-hull[data-dock="bottom"] .morph-teeth i { width: 7px; height: 3px; }
+
+  .morph-hz {
+    flex-shrink: 0;
+    background-size: 12px 12px;
+    background-position: var(--car-stripe-pos) 0;
+  }
+  #morph-hull[data-dock="right"] .morph-hz,
+  #morph-hull[data-dock="left"] .morph-hz { height: 14px; width: 100%; }
+  #morph-hull[data-dock="top"] .morph-hz,
+  #morph-hull[data-dock="bottom"] .morph-hz { width: 16px; height: 100%; order: 3; }
+
+  .morph-bay {
+    background: var(--ak-graphite);
+    display: flex; align-items: center; justify-content: center;
+    font-family: var(--ak-font-mono);
+    font-weight: 800;
+    color: var(--car-signal);
+    flex-shrink: 0;
+  }
+  #carrier-hwnd[data-tone="standby"] .morph-bay { color: #DCE2E8; }
+  #morph-hull[data-dock="right"] .morph-bay,
+  #morph-hull[data-dock="left"] .morph-bay {
+    height: 44px; flex-direction: column; gap: 2px; font-size: 13px;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 6px), 0 100%);
+  }
+  #morph-hull[data-dock="top"] .morph-bay,
+  #morph-hull[data-dock="bottom"] .morph-bay {
+    width: 48px; flex-direction: row; gap: 4px; font-size: 11px; order: 2;
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%);
+    padding-left: 6px;
+  }
+  .morph-dot { width: 5px; height: 5px; background: var(--car-signal); }
+
+  .morph-tag {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--ak-font-mono);
+    font-weight: 800;
+    color: var(--ak-text);
+  }
+  #morph-hull[data-dock="right"] .morph-tag,
+  #morph-hull[data-dock="left"] .morph-tag { flex-direction: column; padding: 6px 0 5px; font-size: 8.5px; }
+  #morph-hull[data-dock="top"] .morph-tag,
+  #morph-hull[data-dock="bottom"] .morph-tag { flex-direction: row; padding: 0 8px; font-size: 9px; order: 1; }
+  #morph-chev { font-size: 13px; line-height: 1; color: var(--ak-ink); }
+
+  /* Horizon-Locked Gimbal Telemetry Pod (112x46) */
+  #morph-pod {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 112px; height: 46px;
+    z-index: 6;
+    background: #111315;
+    clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+    filter: drop-shadow(3px 4px 0 rgba(17, 19, 21, 0.34));
+    will-change: transform;
+  }
+  .morph-pod-in {
+    position: absolute;
+    inset: 1.5px;
+    background: var(--ak-paper);
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+    display: flex;
+    align-items: stretch;
+  }
+  .morph-pod-map {
+    width: 44px;
+    background: var(--ak-graphite);
+    display: flex; align-items: center; justify-content: center;
+    border-right: 2px solid var(--car-signal);
+    flex-shrink: 0;
+  }
+  .morph-pod-data {
+    flex: 1;
+    padding: 0 6px;
+    display: flex; flex-direction: column; justify-content: center; gap: 3px;
+    font-family: var(--ak-font-mono);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .pod-row-top { font-size: 8.5px; font-weight: 800; color: var(--ak-meta); white-space: nowrap; }
+  .pod-row-bot {
+    font-size: 10.5px; font-weight: 800; color: var(--ak-ink);
+    display: flex; align-items: center; gap: 4px; white-space: nowrap;
+  }
+  .dir-chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 14px; height: 14px;
+    background: var(--ak-graphite);
+    color: var(--car-signal);
+    font-size: 9px; font-weight: 800;
+  }
+
+  /* =====================================================================
+   *  CONCEPT B: 八角陀螺仪核心 + 90° 环轨磁吸压板 (GYRO-PLATEN)
+   * ===================================================================== */
+  .oct-ghost {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 84px; height: 84px;
+    margin-left: -42px; margin-top: -42px;
+    clip-path: polygon(14px 0, 70px 0, 84px 14px, 84px 70px, 70px 84px, 14px 84px, 0 70px, 0 14px);
+    pointer-events: none;
+    opacity: 0;
+    will-change: transform, opacity;
+  }
+  #oct-g1 { background: var(--car-signal); border: 1.5px solid #111315; z-index: 2; }
+  #oct-g2 { background: transparent; border: 1.5px solid var(--car-signal); z-index: 1; }
+
+  #oct-core {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 84px; height: 84px;
+    margin-left: -42px; margin-top: -42px;
+    background: #111315;
+    clip-path: polygon(14px 0, 70px 0, 84px 14px, 84px 70px, 70px 84px, 14px 84px, 0 70px, 0 14px);
+    z-index: 5;
+    will-change: transform, filter;
+    filter: drop-shadow(5px 6px 0 rgba(17, 19, 21, 0.34));
+  }
+  .oct-core-in {
+    position: absolute;
+    inset: 2px;
+    background: var(--ak-paper);
+    clip-path: polygon(13px 0, 67px 0, 80px 13px, 80px 67px, 67px 80px, 13px 80px, 0 67px, 0 13px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .oct-upper {
+    height: 44px;
+    background: var(--ak-graphite);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .oct-led {
+    position: absolute;
+    right: 9px; top: 7px;
+    width: 5px; height: 5px;
+    background: var(--car-signal);
+  }
+  .oct-divider {
+    height: 2.5px;
+    background: var(--car-signal);
+    flex-shrink: 0;
+  }
+  .oct-lower {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-family: var(--ak-font-mono);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.05;
+  }
+  .oct-top-txt { font-size: 8px; font-weight: 800; color: var(--ak-meta); white-space: nowrap; }
+  .oct-bot-txt { font-size: 11px; font-weight: 800; color: var(--ak-ink); white-space: nowrap; }
+
+  /* 90° Orbiting Gyro-Leveled Magnetic Contact Platen */
+  #platen-orbit {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 0; height: 0;
+    z-index: 6;
+    pointer-events: none;
+    will-change: transform;
+  }
+  .platen-strut {
+    position: absolute;
+    left: 28px;
+    height: 2.5px;
+    width: 22px;
+    background: #111315;
+    transform-origin: left center;
+  }
+  .platen-strut.s1 { top: -18px; }
+  .platen-strut.s2 { top: 16px; }
+
+  #platen-shoe {
+    position: absolute;
+    top: -43px;
+    left: 49px;
+    width: 13px;
+    height: 86px;
+    background: #111315;
+    clip-path: polygon(0 4px, 4px 0, 100% 0, 100% 100%, 4px 100%, 0 calc(100% - 4px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    filter: drop-shadow(2px 3px 0 rgba(17, 19, 21, 0.3));
+  }
+  .platen-hz {
+    height: 10px;
+    flex-shrink: 0;
+    background-size: 10px 10px;
+    background-position: var(--car-stripe-pos) 0;
+  }
+  .platen-mid {
+    flex: 1;
+    background: var(--ak-graphite);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 0;
+    padding-right: 4.5px;
+  }
+  .platen-mid i { display: block; width: 3px; height: 2px; background: #AEB4AF; }
+  .platen-face {
+    position: absolute;
+    right: 0; top: 0; bottom: 0;
+    width: 4.5px;
+    background: var(--car-signal);
+  }
+
+  /* Subtle cardinal guide ring around octagon */
+  .oct-ring {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 100px; height: 100px;
+    margin-left: -50px; margin-top: -50px;
+    border: 1px dashed rgba(17, 19, 21, 0.28);
+    clip-path: polygon(16px 0, 84px 0, 100px 16px, 100px 84px, 84px 100px, 16px 100px, 0 84px, 0 16px);
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  /* =====================================================================
+   *  CONCEPT C: 360° 矢量牵引信标 + 边缘实景预停靠 (VECTOR-BEACON)
+   * ===================================================================== */
+  .beacon-svg {
+    position: absolute;
+    inset: 0;
+    width: 204px; height: 172px;
+    pointer-events: none;
+    z-index: 3;
+    overflow: visible;
+  }
+
+  #beacon-console {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 116px; height: 52px;
+    margin-left: -58px; margin-top: -26px;
+    background: #111315;
+    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+    z-index: 5;
+    filter: drop-shadow(4px 5px 0 rgba(17, 19, 21, 0.34));
+    will-change: transform, filter;
+  }
+  .beacon-in {
+    position: absolute;
+    inset: 2px;
+    background: var(--ak-paper);
+    clip-path: polygon(0 0, calc(100% - 7.8px) 0, 100% 7.8px, 100% 100%, 7.8px 100%, 0 calc(100% - 7.8px));
+    display: flex;
+    overflow: hidden;
+  }
+  .beacon-map {
+    width: 46px;
+    background: var(--ak-graphite);
+    display: flex; align-items: center; justify-content: center;
+    border-right: 2px solid var(--car-signal);
+    flex-shrink: 0;
+  }
+  .beacon-data {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .beacon-text {
+    flex: 1;
+    padding: 4px 7px 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    font-family: var(--ak-font-mono);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.05;
+  }
+  .beacon-top { font-size: 8px; font-weight: 800; color: var(--ak-meta); white-space: nowrap; }
+  .beacon-bot { font-size: 11px; font-weight: 800; color: var(--ak-ink); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .beacon-hz {
+    height: 5px;
+    flex-shrink: 0;
+    background-size: 12px 12px;
+    background-position: var(--car-stripe-pos) 0;
+  }
+
+  /* =====================================================================
+   *  Bottom 3-Concept Technical Comparison Strip
+   * ===================================================================== */
+  .compare-grid {
+    width: 100%;
+    max-width: 1120px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    padding: 0 4px 18px;
+  }
+  @media (max-width: 900px) {
+    .compare-grid { grid-template-columns: 1fr; }
+  }
+  .cmp-card {
+    background: #1B2025;
+    border: 1px solid #30373E;
+    border-left: 3px solid #4E5861;
+    padding: 10px 12px;
+    cursor: pointer;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+    transition: border-color 140ms var(--ease-standard), background 140ms var(--ease-standard);
+  }
+  .cmp-card:hover { background: #22282E; border-color: #4F5A64; }
+  .cmp-card.active {
+    background: #22272C;
+    border-color: var(--ak-yellow);
+    border-left: 4px solid var(--ak-yellow);
+  }
+  .cmp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+  .cmp-code {
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    color: var(--ak-yellow);
+    letter-spacing: 0.06em;
+  }
+  .cmp-card:not(.active) .cmp-code { color: #7FD4F8; }
+  .cmp-hwnd {
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    color: #96A1AA;
+  }
+  .cmp-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: #F3F4EF;
+    margin-bottom: 5px;
+  }
+  .cmp-body {
+    font-size: 11px;
+    line-height: 1.5;
+    color: #B4BEC7;
+    margin: 0;
+  }
+  .cmp-meta {
+    margin-top: 7px;
+    padding-top: 6px;
+    border-top: 1px solid #2A3138;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    color: #8D98A1;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+</style>
+</head>
+<body data-drag-header="false">
+
+<header class="bench-header" id="bench-header">
+  <div class="bench-row">
+    <div class="bench-brand">
+      <span class="bench-badge">PATS // 三概念原型</span>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="拖曳概念方案">
+      <button class="ctrl-btn active" data-concept-btn="morph"><span class="ctrl-key">1</span>方案 A · 真态换向舱</button>
+      <button class="ctrl-btn" data-concept-btn="platen"><span class="ctrl-key">2</span>方案 B · 八角环轨靴</button>
+      <button class="ctrl-btn" data-concept-btn="beacon"><span class="ctrl-key">3</span>方案 C · 矢量实景舱</button>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="显示器拓扑">
+      <button class="ctrl-btn active" data-display="single">单屏 1112×834</button>
+      <button class="ctrl-btn" data-display="dual">双屏 主+副 (M1+M2)</button>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="通知语义">
+      <button class="ctrl-btn active" data-tone-btn="caution">待审批 (03)</button>
+      <button class="ctrl-btn" data-tone-btn="unread">未读 (02)</button>
+      <button class="ctrl-btn" data-tone-btn="standby">0 未读 (Silent)</button>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="工程开关">
+      <button class="ctrl-btn active-blue" id="btn-free-dock">全边自由停靠</button>
+      <button class="ctrl-btn" id="btn-drag-header">拖展开顶栏</button>
+      <button class="ctrl-btn" id="btn-debug-hwnd">D2D 双窗边界</button>
+      <button class="ctrl-btn" id="btn-auto-demo">▶ 自动巡航</button>
+      <button class="ctrl-btn" id="btn-bg">深色壁纸</button>
+      <select class="ctrl-select" id="sel-speed" title="动效倍速">
+        <option value="1">1×</option>
+        <option value="2.85">0.35×</option>
+      </select>
+      <button class="ctrl-btn" id="btn-reduced">减弱动效</button>
+    </div>
+  </div>
+
+  <div class="telemetry-strip">
+    <span class="tele-pill" id="tele-phase-pill">PHASE: <strong id="tele-phase">IDLE</strong></span>
+    <span>CONCEPT: <strong id="tele-concept">A · MORPH-HULL</strong></span>
+    <span>MON: <strong id="tele-mon">M2 · 100%</strong></span>
+    <span>DOCK: <strong id="tele-dock">R</strong></span>
+    <span>POS: <strong id="tele-pos">Y:164 DIP</strong></span>
+    <span>SPEED: <strong id="tele-speed">0.0</strong></span>
+    <span class="tele-hint" id="tele-hint">拖拽滑块体验两段式吸附；按 1 / 2 / 3 或开「自动巡航」实时对比 · Esc / 右键取消</span>
+  </div>
+</header>
+
+<main class="stage-viewport">
+  <div class="stage-scaler" id="stage-scaler" data-bg="dark">
+
+    <!-- SINGLE MONITOR STAGE (M2 1:1) -->
+    <div id="stage-single">
+      <div class="seam-indicator">
+        <span>▲ 主屏底边物理接缝 (DISPLAY1 · Y=1440)</span>
+        <span style="color:var(--ak-yellow);font-weight:700;">副屏 M2 · 1112×834 @ 96 DPI (100%) · rcWork 786px · 任务栏 48px</span>
+      </div>
+      <div class="monitor-frame single" style="width:1112px;">
+        <div class="desktop-work" id="work-single" data-mon-id="m2" style="width:1112px;height:786px;">
+          <div class="mon-tag">M2 · 1112×786 DIP (100%)</div>
+          <div class="mock-win" style="left:48px;top:54px;width:620px;height:400px;">
+            <div class="mock-win-bar"><span>Antigravity — Workspace</span><span>×</span></div>
+            <div class="mock-win-body">
+              <div class="mock-line" style="width:62%;"></div>
+              <div class="mock-line" style="width:84%;"></div>
+              <div class="mock-line" style="width:48%;"></div>
+              <div class="mock-line" style="width:76%;"></div>
+            </div>
+          </div>
+        </div>
+        <div class="win-taskbar" style="width:1112px;height:48px;">
+          <div class="tb-center">
+            <div class="tb-icon">⊞</div>
+            <div class="tb-icon active">AG</div>
+            <div class="tb-icon">⌘</div>
+          </div>
+          <span>18:40</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- DUAL MONITOR STAGE (Asymmetric Mixed-DPI: M1 2560x1440@125% above M2 1112x834@100%) -->
+    <div id="stage-dual" style="display:none;">
+      <div class="dual-col">
+        <div class="monitor-frame" style="width:1120px;">
+          <div class="desktop-work" id="work-m1" data-mon-id="m1" style="width:1120px;height:392px;">
+            <div class="mon-tag">M1 主屏 · 2560×1440 @ 125% (2048×1104 DIP 示意)</div>
+            <div class="mock-win" style="left:58px;top:42px;width:540px;height:260px;">
+              <div class="mock-win-bar"><span>Primary Monitor — Editor</span><span>×</span></div>
+              <div class="mock-win-body">
+                <div class="mock-line" style="width:55%;"></div>
+                <div class="mock-line" style="width:78%;"></div>
+                <div class="mock-line" style="width:42%;"></div>
+                <div class="mock-line" style="width:68%;"></div>
+              </div>
+            </div>
+          </div>
+          <div class="win-taskbar" style="width:1120px;height:28px;">
+            <div class="tb-center">
+              <div class="tb-icon">⊞</div>
+              <div class="tb-icon active">AG</div>
+            </div>
+            <span>M1 · 120 DPI</span>
+          </div>
+        </div>
+
+        <div class="seam-indicator dual-seam">
+          <div class="seam-active-span"></div>
+          <span class="seam-label-top">━━ Y=1440 物理接缝 (M1 ↔ M2 · 副屏贴顶带 320ms 悬停防误触) ━━</span>
+        </div>
+
+        <div class="monitor-frame" style="width:740px;">
+          <div class="desktop-work" id="work-m2" data-mon-id="m2" style="width:740px;height:368px;">
+            <div class="mon-tag">M2 副屏 · 1112×834 @ 100% (1112×786 DIP 示意)</div>
+            <div class="mock-win" style="left:40px;top:42px;width:440px;height:240px;">
+              <div class="mock-win-bar"><span>Secondary Monitor — Dock Host</span><span>×</span></div>
+              <div class="mock-win-body">
+                <div class="mock-line" style="width:68%;"></div>
+                <div class="mock-line" style="width:52%;"></div>
+                <div class="mock-line" style="width:74%;"></div>
+              </div>
+            </div>
+          </div>
+          <div class="win-taskbar" style="width:740px;height:30px;">
+            <div class="tb-center">
+              <div class="tb-icon">⊞</div>
+              <div class="tb-icon active">AG</div>
+            </div>
+            <span>M2 · 96 DPI</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 3-Concept Technical Comparison Strip -->
+  <section class="compare-grid" aria-label="方案对比">
+    <article class="cmp-card active" data-concept-card="morph">
+      <div class="cmp-head">
+        <span class="cmp-code">CONCEPT A · MORPH-HULL</span>
+        <span class="cmp-hwnd">248×216 + 56×156</span>
+      </div>
+      <div class="cmp-title">真态同构换向舱 + 悬臂遥测吊舱</div>
+      <p class="cmp-body">主载具就是 1:1 真实滑块（L/R 竖柱 34×118 ↔ T/B 横梁 178×30），贴边面平直并带 3 颗对齐卡齿，与边缘凹槽插座机械啮合。内侧经折线连杆悬挂水平锁定的小屏遥测吊舱，高速倾斜时文字依然清晰。</p>
+      <div class="cmp-meta"><span>强项：对接语义最直白</span><span>D2D：矩形 + 多边形 + 折线</span></div>
+    </article>
+
+    <article class="cmp-card" data-concept-card="platen">
+      <div class="cmp-head">
+        <span class="cmp-code">CONCEPT B · GYRO-PLATEN</span>
+        <span class="cmp-hwnd">188×188 + 56×156</span>
+      </div>
+      <div class="cmp-title">八角陀螺仪核心 + 90° 环轨磁吸压板</div>
+      <p class="cmp-body">消除横/竖长条偏见：中心是 1:1 对称八角形（.ak-gauge 几何）+ 超大缩略屏；外围独立一块绝对平直的“磁吸滑靴”，沿 90° 环轨绕至 N/S/E/W，陀螺仪锁定始终平行于目标屏边，接近边缘时双活塞自动伸出对接。</p>
+      <div class="cmp-meta"><span>强项：最几何统一、无横竖割裂</span><span>D2D：八边形 + 旋转矩阵</span></div>
+    </article>
+
+    <article class="cmp-card" data-concept-card="beacon">
+      <div class="cmp-head">
+        <span class="cmp-code">CONCEPT C · VECTOR-BEACON</span>
+        <span class="cmp-hwnd">204×172 + 58×220</span>
+      </div>
+      <div class="cmp-title">360° 矢量牵引信标 + 边缘实景预停靠</div>
+      <p class="cmp-body">空间分工解耦：“高速飞行”与“平直贴边”不再挤在同一个框里。光标处是 360° 掠翼/指向信标 + 紧凑水平仪表舱；目标屏边直接提前渲染 1:1 实景滑块并 60fps 阻尼滑行，松手瞬间无缝接管零跳变。</p>
+      <div class="cmp-meta"><span>强项：动感最强且落地零落差</span><span>D2D：复用 Standby 绘制</span></div>
+    </article>
+  </section>
+</main>
+
+<!-- =====================================================================
+ *  SHARED STAGE-A OVERLAYS (reparented into active .desktop-work)
+ * ===================================================================== -->
+<div class="drag-rail" id="drag-rail">
+  <div class="drag-rail-wake" id="drag-rail-wake"></div>
+  <div class="drag-rail-active" id="drag-rail-active"></div>
+  <div class="drag-rail-notch" id="notch-25"></div>
+  <div class="drag-rail-notch" id="notch-50"></div>
+  <div class="drag-rail-notch" id="notch-75"></div>
+</div>
+
+<div class="tension-bridge" id="tension-bridge">
+  <i></i><i></i>
+</div>
+
+<div class="clamp-stop" id="clamp-stop">
+  <div class="clamp-stop-bar" id="clamp-stop-bar"></div>
+  <span class="clamp-stop-lbl">MAX</span>
+</div>
+
+<div class="coord-tag" id="coord-tag">
+  <span id="coord-tag-text">DOCK:R · Y:164 · M2</span>
+  <span class="snap-badge" id="coord-snap-badge"></span>
+</div>
+
+<div class="seam-badge" id="seam-badge">SEAM · 副屏顶边防误触 320ms</div>
+
+<!-- =====================================================================
+ *  SHARED STAGE-B EDGE PREVIEW HWND (reparented into target .desktop-work)
+ * ===================================================================== -->
+<div id="edge-preview" data-concept="morph" data-dock="right" data-prox="false" data-tone="caution">
+  <div class="hwnd-debug-box align-right" id="edge-hwnd-debug"><span class="hwnd-debug-lbl" id="edge-hwnd-lbl">EDGE HWND 56×156</span></div>
+
+  <!-- Concept A: 1:1 Recessed Mechanical Receiver Socket -->
+  <div class="ep-socket">
+    <div class="ep-socket-rail"><i></i><i></i><i></i></div>
+    <span id="ep-socket-txt">SLOT:R<br>▸<br>164</span>
+  </div>
+
+  <!-- Concept B: Magnetic Caliper Guide Bed -->
+  <div class="ep-caliper">
+    <div class="ep-caliper-rail"></div>
+    <div class="ep-jaw j1"></div>
+    <div class="ep-jaw j2"></div>
+    <span id="ep-caliper-txt">DOCK:R<br>▸<br>164</span>
+  </div>
+
+  <!-- Concept C: Live Solid Pre-Docked Standby Slider -->
+  <div class="ep-live-wrap">
+    <div class="ep-live-ruler">
+      <div class="ep-live-wake" id="ep-live-wake"></div>
+    </div>
+    <div class="edge-live-slider" id="edge-live-slider" data-dock="right" data-tone="caution">
+      <div class="sb-v">
+        <div class="sb-v-rail"></div>
+        <div class="sb-v-hz hazard-caution" id="ep-sb-v-hz"></div>
+        <div class="sb-v-bay">
+          <span class="sig-dot"></span>
+          <span class="sb-v-count" id="ep-sb-v-count">03</span>
+        </div>
+        <div class="sb-v-tag">
+          <span class="sb-v-code" id="ep-sb-v-code">CAU</span>
+          <span class="sb-chev" id="ep-sb-v-chev">‹</span>
+        </div>
+      </div>
+      <div class="sb-h">
+        <div class="sb-h-rail"></div>
+        <div class="sb-h-main">
+          <span class="sig-dot"></span>
+          <span class="sb-h-label" id="ep-sb-h-label">CAUTION // 待审批</span>
+        </div>
+        <div class="sb-h-bay">
+          <span class="sb-h-count" id="ep-sb-h-count">03</span>
+          <span class="sb-chev" id="ep-sb-h-chev">▾</span>
+          <div class="sb-h-hz hazard-caution" id="ep-sb-h-hz"></div>
+        </div>
+      </div>
+    </div>
+    <div class="ep-live-tab" id="ep-live-tab">PRE-DOCK · Y:164</div>
+  </div>
+
+  <div class="lock-reticles" id="edge-reticles">
+    <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+  </div>
+</div>
+
+<!-- =====================================================================
+ *  DOCKED AK/UI SHELL
+ * ===================================================================== -->
+<div id="ak-shell" data-mon="m2" data-dock="right" data-state="standby" data-tone="caution">
+  <div id="ak-shell-border"></div>
+  <div id="ak-shell-body">
+    <!-- SILENT -->
+    <div class="state-view view-silent" id="view-silent">
+      <div class="silent-spine"></div>
+      <div class="silent-ticks"><i></i><i></i><i></i></div>
+      <div class="silent-dwell-bar" id="silent-dwell-bar"></div>
+    </div>
+
+    <!-- STANDBY -->
+    <div class="state-view view-standby" id="view-standby">
+      <div class="sb-v">
+        <div class="sb-v-rail"></div>
+        <div class="sb-v-hz hazard-caution" id="sb-v-hz"></div>
+        <div class="sb-v-bay">
+          <span class="sig-dot"></span>
+          <span class="sb-v-count" id="sb-v-count">03</span>
+        </div>
+        <div class="sb-v-tag">
+          <span class="sb-v-code" id="sb-v-code">CAU</span>
+          <div class="micro-grip"><i></i><i></i><i></i></div>
+          <span class="sb-chev" id="sb-v-chev">‹</span>
+        </div>
+      </div>
+      <div class="sb-h">
+        <div class="sb-h-rail"></div>
+        <div class="sb-h-main">
+          <div class="micro-grip"><i></i><i></i><i></i></div>
+          <span class="sig-dot"></span>
+          <span class="sb-h-label" id="sb-h-label">CAUTION // 待审批</span>
+        </div>
+        <div class="sb-h-bay">
+          <span class="sb-h-count" id="sb-h-count">03</span>
+          <span class="sb-chev" id="sb-h-chev">▾</span>
+          <div class="sb-h-hz hazard-caution" id="sb-h-hz"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EXPANDED -->
+    <div class="state-view view-expanded" id="view-expanded">
+      <div class="exp-header" id="exp-header" title="单击收起（开启「拖展开顶栏」后可拖动）">
+        <div class="exp-h-rail"></div>
+        <div class="exp-h-title">
+          <div class="exp-kicker"><span class="sig-dot"></span><span>PATS // NOTIF</span></div>
+          <div class="exp-title">反重力通知</div>
+        </div>
+        <div class="exp-bay">
+          <div class="exp-bay-m">
+            <span class="exp-bay-num" id="exp-bay-num">03</span>
+            <span class="exp-bay-lbl" id="exp-bay-lbl">CAUTION</span>
+          </div>
+          <div class="exp-bay-hz hazard-caution" id="exp-bay-hz"></div>
+        </div>
+      </div>
+      <div class="exp-list">
+        <div class="exp-card is-caution">
+          <div class="exp-card-code">CAUTION // 待审批</div>
+          <div class="exp-card-t">请求授权 · Dock Position Persist</div>
+          <div class="exp-card-b">cargo test --quiet</div>
+        </div>
+        <div class="exp-card">
+          <div class="exp-card-code">RI // 已完成</div>
+          <div class="exp-card-t">Drag-to-Redock 3 Concepts</div>
+          <div class="exp-card-b">会话已完成，点击跳转对话</div>
+        </div>
+        <div class="exp-card is-read">
+          <div class="exp-card-code">READ // 已完成</div>
+          <div class="exp-card-t">Multi-Monitor DPI Calibration</div>
+          <div class="exp-card-b">会话已完成，点击跳转对话</div>
+        </div>
+      </div>
+      <div class="exp-footer">
+        <span><i class="footer-led"></i>WPN // LIVE</span>
+        <span id="exp-footer-meta">SYNC OK · DOCK:R</span>
+      </div>
+    </div>
+  </div>
+  <div class="exp-anchor-tick" id="exp-anchor-tick" title="持久化的滑块停靠锚点"></div>
+  <div class="lock-reticles" id="shell-reticles">
+    <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+  </div>
+</div>
+
+<!-- =====================================================================
+ *  STAGE-B CARRIER HWND (Single Bounded Win32 Layered Window Footprint)
+ * ===================================================================== -->
+<div id="carrier-hwnd" data-concept="morph" data-tone="caution">
+  <div class="hwnd-debug-box" id="carrier-hwnd-debug"><span class="hwnd-debug-lbl" id="carrier-hwnd-lbl">CARRIER HWND 248×216</span></div>
+
+  <!-- Shared 360° perimeter-cleared tail speed lines -->
+  <div id="carrier-speedlines">
+    <i class="sl-1"></i><i class="sl-2"></i><i class="sl-3"></i>
+  </div>
+
+  <!-- CONCEPT A: 真态同构换向舱 + 悬臂遥测吊舱 -->
+  <div class="concept-stage" id="stage-morph">
+    <div class="morph-ghost" id="morph-g2" data-dock="right"></div>
+    <div class="morph-ghost" id="morph-g1" data-dock="right"></div>
+
+    <svg class="morph-svg" viewBox="0 0 248 216">
+      <polyline id="morph-strut-line" fill="none" stroke="#111315" stroke-width="1.5" points="124,108 124,108" />
+      <rect id="morph-joint-hull" x="122" y="106" width="5" height="5" fill="#FFD802" stroke="#111315" stroke-width="1" />
+      <rect id="morph-joint-pod"  x="122" y="106" width="5" height="5" fill="#FFD802" stroke="#111315" stroke-width="1" />
+    </svg>
+
+    <div id="morph-hull" data-dock="right">
+      <div class="morph-teeth"><i></i><i></i><i></i></div>
+      <div class="morph-hull-outer">
+        <div class="morph-hull-inner">
+          <div class="morph-rail"></div>
+          <div class="morph-hz hazard-caution" id="morph-hz"></div>
+          <div class="morph-bay">
+            <span class="morph-dot"></span>
+            <span id="morph-count">03</span>
+          </div>
+          <div class="morph-tag">
+            <span id="morph-code">CAU</span>
+            <span id="morph-chev">▸</span>
+          </div>
+          <div class="car-sheen" id="morph-sheen"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="morph-pod">
+      <div class="morph-pod-in">
+        <div class="morph-pod-map">
+          <div class="mini-mon-box mini-sz-pod" id="mini-morph">
+            <div class="mini-single-wrap">
+              <div class="mini-scr is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+              <div class="mini-stand"></div>
+            </div>
+            <div class="mini-dual-wrap">
+              <div class="mini-scr m1"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+              <div class="mini-scr m2 is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="morph-pod-data">
+          <div class="pod-row-top" id="morph-pod-top">M2 · MATE</div>
+          <div class="pod-row-bot">
+            <span class="dir-chip" id="morph-pod-dir">R</span>
+            <span id="morph-pod-pos">Y:164</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONCEPT B: 八角陀螺仪核心 + 90° 环轨磁吸压板 -->
+  <div class="concept-stage" id="stage-platen">
+    <div class="oct-ring"></div>
+    <div class="oct-ghost" id="oct-g2"></div>
+    <div class="oct-ghost" id="oct-g1"></div>
+
+    <div id="oct-core">
+      <div class="oct-core-in">
+        <div class="oct-upper">
+          <span class="oct-led"></span>
+          <div class="mini-mon-box mini-sz-oct" id="mini-platen">
+            <div class="mini-single-wrap">
+              <div class="mini-scr is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+              <div class="mini-stand"></div>
+            </div>
+            <div class="mini-dual-wrap">
+              <div class="mini-scr m1"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+              <div class="mini-scr m2 is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="oct-divider"></div>
+        <div class="oct-lower">
+          <div class="oct-top-txt" id="oct-top-txt">M2 ▸ DOCK:R</div>
+          <div class="oct-bot-txt" id="oct-bot-txt">Y : 164</div>
+        </div>
+        <div class="car-sheen" id="platen-sheen"></div>
+      </div>
+    </div>
+
+    <!-- Gyro-Leveled 90° Orbiting Magnetic Contact Platen (Never inherits tilt/skew) -->
+    <div id="platen-orbit">
+      <div class="platen-strut s1" id="platen-s1"></div>
+      <div class="platen-strut s2" id="platen-s2"></div>
+      <div id="platen-shoe">
+        <div class="platen-hz hazard-caution" id="platen-hz-top"></div>
+        <div class="platen-mid"><i></i><i></i><i></i></div>
+        <div class="platen-hz hazard-caution" id="platen-hz-bot"></div>
+        <div class="platen-face"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONCEPT C: 360° 矢量牵引信标 + 边缘实景预停靠 -->
+  <div class="concept-stage" id="stage-beacon">
+    <svg class="beacon-svg" viewBox="-102 -86 204 172">
+      <!-- Ghosted swept-delta afterimages -->
+      <g id="beacon-ghost-2" opacity="0">
+        <polygon points="-58,-18 -96,-34 -74,-4" fill="none" stroke="#FFD802" stroke-width="1.2" />
+        <polygon points="-58,18 -96,34 -74,4" fill="none" stroke="#FFD802" stroke-width="1.2" />
+      </g>
+      <g id="beacon-ghost-1" opacity="0">
+        <polygon points="-58,-18 -90,-30 -72,-4" fill="#FFD802" stroke="#111315" stroke-width="1" />
+        <polygon points="-58,18 -90,30 -72,4" fill="#FFD802" stroke="#111315" stroke-width="1" />
+      </g>
+      <!-- Dynamic swept delta-fins & forward Mach chevron (driven by velocity vector) -->
+      <g id="beacon-flight-group" opacity="0">
+        <polygon id="beacon-fin-top" points="-56,-16 -86,-28 -68,-4" fill="#1D2126" stroke="#FFD802" stroke-width="1.5" />
+        <polygon id="beacon-fin-bot" points="-56,16 -86,28 -68,4" fill="#1D2126" stroke="#FFD802" stroke-width="1.5" />
+        <polygon id="beacon-nose" points="70,-9 86,0 70,9 75,0" fill="#FFD802" stroke="#111315" stroke-width="1.2" />
+      </g>
+      <!-- Orbiting Dual-Chevron Homing Caliper pointing directly at Live Edge Slider -->
+      <g id="beacon-homing-group" opacity="0">
+        <polygon id="beacon-home-1" points="-5,-7 7,0 -5,7 -1,0" fill="#FFD802" stroke="#111315" stroke-width="1.1" />
+        <polygon id="beacon-home-2" points="-13,-5 -4,0 -13,5 -10,0" fill="#1D2126" stroke="#FFD802" stroke-width="1" />
+      </g>
+    </svg>
+
+    <div id="beacon-console">
+      <div class="beacon-in">
+        <div class="beacon-map">
+          <div class="mini-mon-box mini-sz-con" id="mini-beacon">
+            <div class="mini-single-wrap">
+              <div class="mini-scr is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+              <div class="mini-stand"></div>
+            </div>
+            <div class="mini-dual-wrap">
+              <div class="mini-scr m1"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+              <div class="mini-scr m2 is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="beacon-data">
+          <div class="beacon-text">
+            <div class="beacon-top" id="beacon-top-txt">M2 · LINK</div>
+            <div class="beacon-bot">
+              <span class="dir-chip" id="beacon-dir-chip">R</span>
+              <span id="beacon-pos-txt">Y:164</span>
+            </div>
+          </div>
+          <div class="beacon-hz hazard-caution" id="beacon-hz"></div>
+        </div>
+        <div class="car-sheen" id="beacon-sheen"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const DIMS = {
+    right:  { silent: { w: 8,  h: 72 }, standby: { w: 32,  h: 122 }, expanded: { w: 288, h: 340 } },
+    left:   { silent: { w: 8,  h: 72 }, standby: { w: 32,  h: 122 }, expanded: { w: 288, h: 340 } },
+    top:    { silent: { w: 78, h: 10 }, standby: { w: 188, h: 28  }, expanded: { w: 300, h: 320 } },
+    bottom: { silent: { w: 78, h: 10 }, standby: { w: 188, h: 28  }, expanded: { w: 300, h: 320 } },
+  };
+  const DOCK_CODE = { right: 'R', left: 'L', top: 'T', bottom: 'B' };
+  const DOCK_ARROW = { right: '▸', left: '◂', top: '▴', bottom: '▾' };
+  const CHEV_OPEN = { right: '‹', left: '›', top: '▾', bottom: '▴' };
+  const PLATEN_DEG = { right: 0, bottom: 90, left: 180, top: -90 };
+
+  const CONCEPT_META = {
+    morph:  { label: 'A · MORPH-HULL',    cw: 248, ch: 216, ewV: 56, ehV: 156, ewH: 220, ehH: 56, hint: '方案 A：1:1 真实滑块 90° 换向 + 3 颗对齐卡齿 + 水平锁定小屏吊舱' },
+    platen: { label: 'B · GYRO-PLATEN',   cw: 188, ch: 188, ewV: 56, ehV: 156, ewH: 220, ehH: 56, hint: '方案 B：1:1 对称八角核心 + 90° 陀螺仪磁吸滑靴（近墙自动双活塞伸出）' },
+    beacon: { label: 'C · VECTOR-BEACON', cw: 204, ch: 172, ewV: 58, ehV: 220, ewH: 276, ehH: 58, hint: '方案 C：360° 掠翼牵引信标 + 边缘直接预停靠 1:1 实景滑块（60fps 阻尼滑行）' },
+  };
+
+  const DETACH_PX = 56;
+  const REATTACH_PX = 38;
+  const EDGE_HYST_PX = 10;
+  const MAGNET_PX = 6;
+
+  const state = {
+    concept: 'morph',       // 'morph' | 'platen' | 'beacon'
+    displayMode: 'single',  // 'single' | 'dual'
+    tone: 'caution',        // 'caution' | 'unread' | 'standby'
+    freeDock: true,
+    dragHeader: false,
+    debugHwnd: false,
+    autoDemo: false,
+    bg: 'dark',
+    motionScale: 1,
+    reducedMotion: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+
+    monId: 'm2',
+    dock: 'right',
+    offset: 164,
+    view: 'standby',
+
+    pointerDown: false,
+    dragging: false,
+    pointerId: null,
+    downFromHeader: false,
+    downClientX: 0,
+    downClientY: 0,
+    grabAlongOffset: 0,
+    origMonId: 'm2',
+    origDock: 'right',
+    origOffset: 164,
+
+    phase: 'idle',          // 'idle' | 'rail' | 'detached'
+    targetMonId: 'm2',
+    targetDock: 'right',
+    targetOffset: 164,
+    targetPerpDist: 999,
+    snappedPct: null,
+
+    silentHoldTimer: 0,
+    dwellRaf: 0,
+    dwellStart: 0,
+    suppressNextClick: false,
+  };
+
+  const phys = {
+    rafId: 0,
+    lastTs: 0,
+    x: 0, y: 0,
+    targetX: 0, targetY: 0,
+    vx: 0, vy: 0,
+    rot: 0, skewX: 0,
+    stripePos: 0,
+    detachStart: 0,
+    demoStart: 0,
+    trail: [],
+    // Concept A pod lag
+    podX: 0, podY: 0,
+    // Concept B platen angle & extension
+    platenDeg: 0,
+    platenExt: 0,
+    // Concept C wall glide & heading blend
+    wallOffset: 164,
+    wallVel: 0,
+    velAngleDeg: 0,
+    homeAngleDeg: 0,
+    // Stage A rail
+    railOffset: 164,
+    railTargetOffset: 164,
+    railVel: 0,
+    railPull: 0,
+    railTargetPull: 0,
+    railSnappedPct: null,
+  };
+
+  const el = {
+    root: document.documentElement,
+    scaler: document.getElementById('stage-scaler'),
+    stageSingle: document.getElementById('stage-single'),
+    stageDual: document.getElementById('stage-dual'),
+    workSingle: document.getElementById('work-single'),
+    workM1: document.getElementById('work-m1'),
+    workM2: document.getElementById('work-m2'),
+    shell: document.getElementById('ak-shell'),
+    shellReticles: document.getElementById('shell-reticles'),
+    expAnchorTick: document.getElementById('exp-anchor-tick'),
+    silentView: document.getElementById('view-silent'),
+    silentDwell: document.getElementById('silent-dwell-bar'),
+    standbyView: document.getElementById('view-standby'),
+    expHeader: document.getElementById('exp-header'),
+    sbVHz: document.getElementById('sb-v-hz'),
+    sbHHz: document.getElementById('sb-h-hz'),
+    sbVCount: document.getElementById('sb-v-count'),
+    sbHCount: document.getElementById('sb-h-count'),
+    sbVCode: document.getElementById('sb-v-code'),
+    sbHLabel: document.getElementById('sb-h-label'),
+    sbVChev: document.getElementById('sb-v-chev'),
+    sbHChev: document.getElementById('sb-h-chev'),
+    expBayNum: document.getElementById('exp-bay-num'),
+    expBayLbl: document.getElementById('exp-bay-lbl'),
+    expBayHz: document.getElementById('exp-bay-hz'),
+    expFooterMeta: document.getElementById('exp-footer-meta'),
+    rail: document.getElementById('drag-rail'),
+    railWake: document.getElementById('drag-rail-wake'),
+    railActive: document.getElementById('drag-rail-active'),
+    tensionBridge: document.getElementById('tension-bridge'),
+    n25: document.getElementById('notch-25'),
+    n50: document.getElementById('notch-50'),
+    n75: document.getElementById('notch-75'),
+    clampStop: document.getElementById('clamp-stop'),
+    clampStopBar: document.getElementById('clamp-stop-bar'),
+    coordTag: document.getElementById('coord-tag'),
+    coordText: document.getElementById('coord-tag-text'),
+    coordSnap: document.getElementById('coord-snap-badge'),
+    seamBadge: document.getElementById('seam-badge'),
+    // Edge preview HWND
+    edgePreview: document.getElementById('edge-preview'),
+    edgeHwndDebug: document.getElementById('edge-hwnd-debug'),
+    edgeHwndLbl: document.getElementById('edge-hwnd-lbl'),
+    edgeReticles: document.getElementById('edge-reticles'),
+    epSocketTxt: document.getElementById('ep-socket-txt'),
+    epCaliperTxt: document.getElementById('ep-caliper-txt'),
+    edgeLiveSlider: document.getElementById('edge-live-slider'),
+    epLiveWake: document.getElementById('ep-live-wake'),
+    epLiveTab: document.getElementById('ep-live-tab'),
+    epSbVHz: document.getElementById('ep-sb-v-hz'),
+    epSbHHz: document.getElementById('ep-sb-h-hz'),
+    epSbVCount: document.getElementById('ep-sb-v-count'),
+    epSbHCount: document.getElementById('ep-sb-h-count'),
+    epSbVCode: document.getElementById('ep-sb-v-code'),
+    epSbHLabel: document.getElementById('ep-sb-h-label'),
+    epSbVChev: document.getElementById('ep-sb-v-chev'),
+    epSbHChev: document.getElementById('ep-sb-h-chev'),
+    // Carrier HWND
+    carrierHwnd: document.getElementById('carrier-hwnd'),
+    carrierHwndLbl: document.getElementById('carrier-hwnd-lbl'),
+    carSpeedlines: document.getElementById('carrier-speedlines'),
+    carSl1: document.querySelector('#carrier-speedlines .sl-1'),
+    carSl2: document.querySelector('#carrier-speedlines .sl-2'),
+    carSl3: document.querySelector('#carrier-speedlines .sl-3'),
+    // Concept A: Morph
+    morphG1: document.getElementById('morph-g1'),
+    morphG2: document.getElementById('morph-g2'),
+    morphHull: document.getElementById('morph-hull'),
+    morphHz: document.getElementById('morph-hz'),
+    morphCount: document.getElementById('morph-count'),
+    morphCode: document.getElementById('morph-code'),
+    morphChev: document.getElementById('morph-chev'),
+    morphSheen: document.getElementById('morph-sheen'),
+    morphPod: document.getElementById('morph-pod'),
+    morphPodTop: document.getElementById('morph-pod-top'),
+    morphPodDir: document.getElementById('morph-pod-dir'),
+    morphPodPos: document.getElementById('morph-pod-pos'),
+    morphStrutLine: document.getElementById('morph-strut-line'),
+    morphJointHull: document.getElementById('morph-joint-hull'),
+    morphJointPod: document.getElementById('morph-joint-pod'),
+    miniMorph: document.getElementById('mini-morph'),
+    // Concept B: Platen
+    octG1: document.getElementById('oct-g1'),
+    octG2: document.getElementById('oct-g2'),
+    octCore: document.getElementById('oct-core'),
+    octTopTxt: document.getElementById('oct-top-txt'),
+    octBotTxt: document.getElementById('oct-bot-txt'),
+    platenSheen: document.getElementById('platen-sheen'),
+    platenOrbit: document.getElementById('platen-orbit'),
+    platenS1: document.getElementById('platen-s1'),
+    platenS2: document.getElementById('platen-s2'),
+    platenShoe: document.getElementById('platen-shoe'),
+    platenHzTop: document.getElementById('platen-hz-top'),
+    platenHzBot: document.getElementById('platen-hz-bot'),
+    miniPlaten: document.getElementById('mini-platen'),
+    // Concept C: Beacon
+    beaconConsole: document.getElementById('beacon-console'),
+    beaconTopTxt: document.getElementById('beacon-top-txt'),
+    beaconDirChip: document.getElementById('beacon-dir-chip'),
+    beaconPosTxt: document.getElementById('beacon-pos-txt'),
+    beaconHz: document.getElementById('beacon-hz'),
+    beaconSheen: document.getElementById('beacon-sheen'),
+    beaconFlightGroup: document.getElementById('beacon-flight-group'),
+    beaconFinTop: document.getElementById('beacon-fin-top'),
+    beaconFinBot: document.getElementById('beacon-fin-bot'),
+    beaconNose: document.getElementById('beacon-nose'),
+    beaconGhost1: document.getElementById('beacon-ghost-1'),
+    beaconGhost2: document.getElementById('beacon-ghost-2'),
+    beaconHomingGroup: document.getElementById('beacon-homing-group'),
+    miniBeacon: document.getElementById('mini-beacon'),
+    // Telemetry
+    telePhasePill: document.getElementById('tele-phase-pill'),
+    telePhase: document.getElementById('tele-phase'),
+    teleConcept: document.getElementById('tele-concept'),
+    teleMon: document.getElementById('tele-mon'),
+    teleDock: document.getElementById('tele-dock'),
+    telePos: document.getElementById('tele-pos'),
+    teleSpeed: document.getElementById('tele-speed'),
+    teleHint: document.getElementById('tele-hint'),
+    btnAutoDemo: document.getElementById('btn-auto-demo'),
+    btnReduced: document.getElementById('btn-reduced'),
+  };
+
+  function clampNum(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function isHoriz(dock) { return dock === 'top' || dock === 'bottom'; }
+  function shortAngleDelta(target, current) {
+    return ((target - current + 540) % 360) - 180;
+  }
+
+  function getMonitors() {
+    if (state.displayMode === 'single') {
+      return [{ id: 'm2', label: 'M2', dpiPct: '100%', workEl: el.workSingle, workW: 1112, workH: 786, dipW: 1112, dipH: 786 }];
+    }
+    return [
+      { id: 'm1', label: 'M1', dpiPct: '125%', workEl: el.workM1, workW: 1120, workH: 392, dipW: 2048, dipH: 1104 },
+      { id: 'm2', label: 'M2', dpiPct: '100%', workEl: el.workM2, workW: 740,  workH: 368, dipW: 1112, dipH: 786  },
+    ];
+  }
+
+  function getMon(id) {
+    const list = getMonitors();
+    return list.find(m => m.id === id) || list[list.length - 1];
+  }
+
+  function toDipReadout(offsetPx, mon, dock) {
+    if (state.displayMode === 'single') return Math.round(offsetPx);
+    const ratio = isHoriz(dock) ? (mon.dipW / mon.workW) : (mon.dipH / mon.workH);
+    return Math.round(offsetPx * ratio);
+  }
+
+  function hitMonitorByClient(clientX, clientY) {
+    const mons = getMonitors();
+    let best = mons[0];
+    let bestDist = Infinity;
+    for (const m of mons) {
+      const r = m.workEl.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return { mon: m, rect: r };
+      }
+      const dx = Math.max(r.left - clientX, 0, clientX - r.right);
+      const dy = Math.max(r.top - clientY, 0, clientY - r.bottom);
+      const d = dx * dx + dy * dy;
+      if (d < bestDist) { bestDist = d; best = m; }
+    }
+    return { mon: best, rect: best.workEl.getBoundingClientRect() };
+  }
+
+  function clientToMonCoords(clientX, clientY, mon) {
+    const r = mon.workEl.getBoundingClientRect();
+    return {
+      mx: (clientX - r.left) * (mon.workW / Math.max(1, r.width)),
+      my: (clientY - r.top) * (mon.workH / Math.max(1, r.height)),
+    };
+  }
+
+  function signalHex() {
+    if (state.tone === 'caution') return '#FFD802';
+    if (state.tone === 'unread') return '#0098DC';
+    return '#8C949A';
+  }
+
+  function getMaxOffset(mon, dock, forView) {
+    const d = DIMS[dock];
+    const sz = state.freeDock
+      ? (forView === 'expanded' ? d.expanded : d.standby)
+      : d.expanded;
+    return isHoriz(dock) ? Math.max(0, mon.workW - sz.w) : Math.max(0, mon.workH - sz.h);
+  }
+
+  function getClampSafeMax(mon, dock) {
+    const d = DIMS[dock].expanded;
+    return isHoriz(dock) ? Math.max(0, mon.workW - d.w) : Math.max(0, mon.workH - d.h);
+  }
+
+  function clampAndMagnet(raw, mon, dock, useMagnet) {
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+    let v = clampNum(raw, 0, maxOff);
+    let snappedPct = null;
+    if (useMagnet && maxOff > 40) {
+      for (const pct of [0.25, 0.5, 0.75]) {
+        const mark = maxOff * pct;
+        if (Math.abs(v - mark) <= MAGNET_PX) {
+          v = Math.round(mark);
+          snappedPct = Math.round(pct * 100);
+          break;
+        }
+      }
+    }
+    return { offset: Math.round(v), snappedPct, maxOff };
+  }
+
+  function perpDistToEdge(mx, my, mon, dock) {
+    if (dock === 'right') return mon.workW - mx;
+    if (dock === 'left') return mx;
+    if (dock === 'top') return my;
+    return mon.workH - my;
+  }
+
+  function nearestEdge(mx, my, mon, prevDock) {
+    const dists = {
+      right: Math.max(0, mon.workW - mx),
+      left: Math.max(0, mx),
+      top: Math.max(0, my),
+      bottom: Math.max(0, mon.workH - my),
+    };
+    let best = prevDock;
+    let minD = Infinity;
+    for (const [edge, d] of Object.entries(dists)) {
+      if (d < minD) { minD = d; best = edge; }
+    }
+    if (best !== prevDock && Math.abs(dists[best] - dists[prevDock]) < EDGE_HYST_PX) {
+      return prevDock;
+    }
+    return best;
+  }
+
+  function applyScale() {
+    const headerH = document.getElementById('bench-header').offsetHeight || 82;
+    const availW = window.innerWidth - 36;
+    const availH = window.innerHeight - headerH - 48;
+    const rawW = state.displayMode === 'single' ? 1112 : 1120;
+    const rawH = state.displayMode === 'single' ? 856 : 834;
+    const scale = Math.min(1, Math.max(0.45, Math.min(availW / rawW, availH / rawH)));
+    el.root.style.setProperty('--stage-scale', scale.toFixed(3));
+  }
+
+  function restartAnim(node, cls) {
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+  }
+
+  function setHazard(node, tone) {
+    node.classList.remove('hazard-caution', 'hazard-unread', 'hazard-standby');
+    node.classList.add(`hazard-${tone}`);
+  }
+
+  function triggerConceptSheen() {
+    if (state.reducedMotion) return;
+    if (state.concept === 'morph') restartAnim(el.morphSheen, 'play-sheen');
+    else if (state.concept === 'platen') restartAnim(el.platenSheen, 'play-sheen');
+    else restartAnim(el.beaconSheen, 'play-sheen');
+  }
+
+  function updateToneVisuals() {
+    const count = state.tone === 'caution' ? '03' : (state.tone === 'unread' ? '02' : '00');
+    const codeV = state.tone === 'caution' ? 'CAU' : (state.tone === 'unread' ? 'NEW' : 'RDY');
+    const lblH = state.tone === 'caution' ? 'CAUTION // 待审批' : (state.tone === 'unread' ? 'UNREAD // 新完成' : 'STANDBY // 待机');
+    const lblBay = state.tone === 'caution' ? 'CAUTION' : (state.tone === 'unread' ? 'UNREAD' : 'STANDBY');
+    const sig = signalHex();
+
+    el.shell.dataset.tone = state.tone;
+    el.carrierHwnd.dataset.tone = state.tone;
+    el.edgePreview.dataset.tone = state.tone;
+    el.edgeLiveSlider.dataset.tone = state.tone;
+
+    [el.sbVHz, el.sbHHz, el.expBayHz, el.epSbVHz, el.epSbHHz, el.morphHz, el.platenHzTop, el.platenHzBot, el.beaconHz]
+      .forEach(n => setHazard(n, state.tone));
+
+    el.sbVCount.textContent = count;
+    el.sbHCount.textContent = count;
+    el.expBayNum.textContent = count;
+    el.epSbVCount.textContent = count;
+    el.epSbHCount.textContent = count;
+    el.morphCount.textContent = count;
+
+    el.sbVCode.textContent = codeV;
+    el.epSbVCode.textContent = codeV;
+    el.morphCode.textContent = codeV;
+    el.sbHLabel.textContent = lblH;
+    el.epSbHLabel.textContent = lblH;
+    el.expBayLbl.textContent = lblBay;
+
+    el.carrierHwnd.style.setProperty('--car-signal', sig);
+    el.edgePreview.style.setProperty('--car-signal', sig);
+    el.edgePreview.style.setProperty('--shell-signal', sig);
+    el.edgePreview.style.setProperty('--shell-signal-text', state.tone === 'caution' ? '#7A6300' : (state.tone === 'unread' ? '#0073A1' : '#525B61'));
+
+    // SVG inline signal colors
+    el.morphJointHull.setAttribute('fill', sig);
+    el.morphJointPod.setAttribute('fill', sig);
+    document.querySelectorAll('#beacon-ghost-2 polygon').forEach(p => p.setAttribute('stroke', sig));
+    document.querySelectorAll('#beacon-ghost-1 polygon').forEach(p => p.setAttribute('fill', sig));
+    el.beaconFinTop.setAttribute('stroke', sig);
+    el.beaconFinBot.setAttribute('stroke', sig);
+    el.beaconNose.setAttribute('fill', sig);
+    document.getElementById('beacon-home-1').setAttribute('fill', sig);
+    document.getElementById('beacon-home-2').setAttribute('stroke', sig);
+  }
+
+  function applyConcept(nextConcept) {
+    state.concept = nextConcept;
+    el.root.dataset.concept = nextConcept;
+    el.carrierHwnd.dataset.concept = nextConcept;
+    el.edgePreview.dataset.concept = nextConcept;
+
+    document.querySelectorAll('[data-concept-btn]').forEach(b => b.classList.toggle('active', b.dataset.conceptBtn === nextConcept));
+    document.querySelectorAll('[data-concept-card]').forEach(c => c.classList.toggle('active', c.dataset.conceptCard === nextConcept));
+
+    const meta = CONCEPT_META[nextConcept];
+    el.carrierHwndLbl.textContent = `CARRIER HWND ${meta.cw}×${meta.ch}`;
+    el.teleConcept.textContent = meta.label;
+    el.teleHint.textContent = meta.hint;
+
+    if (state.dragging && state.phase === 'detached') {
+      const mon = getMon(state.targetMonId);
+      renderEdgePreview(mon, state.targetDock, state.targetOffset, true);
+      updateCarrierTelemetry(mon, state.targetDock, state.targetOffset);
+      triggerConceptSheen();
+      applyCarrierVisuals(performance.now(), Math.hypot(phys.vx, phys.vy));
+    }
+  }
+
+  function mountShell(mon, dock, offset, viewOverride) {
+    const view = viewOverride || state.view;
+    if (el.shell.parentElement !== mon.workEl) mon.workEl.appendChild(el.shell);
+    el.shell.dataset.mon = mon.id;
+    el.shell.dataset.dock = dock;
+    el.shell.dataset.state = view;
+    el.sbVChev.textContent = CHEV_OPEN[dock];
+    el.sbHChev.textContent = CHEV_OPEN[dock];
+    el.expFooterMeta.textContent = `SYNC OK · DOCK:${DOCK_CODE[dock]}`;
+
+    const d = DIMS[dock][view];
+    el.shell.style.width = `${d.w}px`;
+    el.shell.style.height = `${d.h}px`;
+
+    const maxPos = isHoriz(dock) ? Math.max(0, mon.workW - d.w) : Math.max(0, mon.workH - d.h);
+    const pos = clampNum(offset, 0, maxPos);
+
+    el.shell.style.left = '';
+    el.shell.style.right = '';
+    el.shell.style.top = '';
+    el.shell.style.bottom = '';
+    if (dock === 'right')      { el.shell.style.right = '0px';  el.shell.style.top = `${pos}px`; }
+    else if (dock === 'left')  { el.shell.style.left = '0px';   el.shell.style.top = `${pos}px`; }
+    else if (dock === 'top')   { el.shell.style.top = '0px';    el.shell.style.left = `${pos}px`; }
+    else                       { el.shell.style.bottom = '0px'; el.shell.style.left = `${pos}px`; }
+
+    // If Expanded panel was clamped upward/leftward away from persisted standby offset, draw anchor tick
+    if (view === 'expanded' && Math.abs(pos - offset) > 1) {
+      const sb = DIMS[dock].standby;
+      const anchorCenter = isHoriz(dock) ? (offset + sb.w * 0.5 - pos) : (offset + sb.h * 0.5 - pos);
+      el.expAnchorTick.classList.add('visible');
+      el.expAnchorTick.style.left = '';
+      el.expAnchorTick.style.right = '';
+      el.expAnchorTick.style.top = '';
+      el.expAnchorTick.style.bottom = '';
+      if (dock === 'right')      { el.expAnchorTick.style.right = '-1px';  el.expAnchorTick.style.width = '5px';  el.expAnchorTick.style.height = '18px'; el.expAnchorTick.style.top = `${clampNum(anchorCenter - 9, 4, d.h - 22)}px`; }
+      else if (dock === 'left')  { el.expAnchorTick.style.left = '-1px';   el.expAnchorTick.style.width = '5px';  el.expAnchorTick.style.height = '18px'; el.expAnchorTick.style.top = `${clampNum(anchorCenter - 9, 4, d.h - 22)}px`; }
+      else if (dock === 'top')   { el.expAnchorTick.style.top = '-1px';    el.expAnchorTick.style.height = '5px'; el.expAnchorTick.style.width = '22px';  el.expAnchorTick.style.left = `${clampNum(anchorCenter - 11, 4, d.w - 26)}px`; }
+      else                       { el.expAnchorTick.style.bottom = '-1px'; el.expAnchorTick.style.height = '5px'; el.expAnchorTick.style.width = '22px';  el.expAnchorTick.style.left = `${clampNum(anchorCenter - 11, 4, d.w - 26)}px`; }
+    } else {
+      el.expAnchorTick.classList.remove('visible');
+    }
+  }
+
+  function applyMiniThumb(scrEl, thumbEl, dock, offset, maxOff) {
+    const ratio = maxOff > 0 ? clampNum(offset / maxOff, 0, 1) : 0;
+    scrEl.dataset.edge = dock;
+    thumbEl.style.left = '';
+    thumbEl.style.right = '';
+    thumbEl.style.top = '';
+    thumbEl.style.bottom = '';
+    if (dock === 'right' || dock === 'left') {
+      const h = 5;
+      thumbEl.style.width = '3px';
+      thumbEl.style.height = `${h}px`;
+      thumbEl.style.top = `${Math.round(ratio * Math.max(0, scrEl.clientHeight - h))}px`;
+      if (dock === 'right') thumbEl.style.right = '-1px';
+      else thumbEl.style.left = '-1px';
+    } else {
+      const w = 7;
+      thumbEl.style.height = '3px';
+      thumbEl.style.width = `${w}px`;
+      thumbEl.style.left = `${Math.round(ratio * Math.max(0, scrEl.clientWidth - w))}px`;
+      if (dock === 'top') thumbEl.style.top = '-1px';
+      else thumbEl.style.bottom = '-1px';
+    }
+  }
+
+  function updateMiniMonitor(boxEl, mon, dock, offset) {
+    const isDual = state.displayMode === 'dual';
+    const singleWrap = boxEl.querySelector('.mini-single-wrap');
+    const dualWrap = boxEl.querySelector('.mini-dual-wrap');
+    singleWrap.style.display = isDual ? 'none' : 'flex';
+    dualWrap.style.display = isDual ? 'flex' : 'none';
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+
+    if (!isDual) {
+      const scr = singleWrap.querySelector('.mini-scr');
+      const th = singleWrap.querySelector('.mini-thumb');
+      applyMiniThumb(scr, th, dock, offset, maxOff);
+    } else {
+      const m1 = dualWrap.querySelector('.m1');
+      const m2 = dualWrap.querySelector('.m2');
+      const th1 = m1.querySelector('.mini-thumb');
+      const th2 = m2.querySelector('.mini-thumb');
+      const isM1 = mon.id === 'm1';
+      m1.classList.toggle('is-target', isM1);
+      m1.classList.toggle('is-dim', !isM1);
+      m2.classList.toggle('is-target', !isM1);
+      m2.classList.toggle('is-dim', isM1);
+      if (isM1) { m2.removeAttribute('data-edge'); applyMiniThumb(m1, th1, dock, offset, maxOff); }
+      else      { m1.removeAttribute('data-edge'); applyMiniThumb(m2, th2, dock, offset, maxOff); }
+    }
+  }
+
+  function updateCarrierTelemetry(mon, dock, offset) {
+    const dip = toDipReadout(offset, mon, dock);
+    const axis = isHoriz(dock) ? 'X' : 'Y';
+    const code = DOCK_CODE[dock];
+    const cross = mon.id !== state.origMonId;
+
+    updateMiniMonitor(el.miniMorph, mon, dock, offset);
+    updateMiniMonitor(el.miniPlaten, mon, dock, offset);
+    updateMiniMonitor(el.miniBeacon, mon, dock, offset);
+
+    el.morphHull.dataset.dock = dock;
+    el.morphG1.dataset.dock = dock;
+    el.morphG2.dataset.dock = dock;
+    el.morphChev.textContent = DOCK_ARROW[dock];
+    el.morphPodTop.textContent = cross ? `→ ${mon.label} (${mon.dpiPct})` : `${mon.label} · MATE`;
+    el.morphPodDir.textContent = code;
+    el.morphPodPos.textContent = `${axis}:${dip}`;
+
+    el.octTopTxt.textContent = `${mon.label} ${DOCK_ARROW[dock]} DOCK:${code}`;
+    el.octBotTxt.textContent = `${axis} : ${dip}`;
+
+    el.beaconTopTxt.textContent = cross ? `→ ${mon.label} LINK` : `${mon.label} · LINK`;
+    el.beaconDirChip.textContent = code;
+    el.beaconPosTxt.textContent = `${axis}:${dip}`;
+  }
+
+  function renderEdgePreview(mon, dock, offset, targetChanged) {
+    if (el.edgePreview.parentElement !== mon.workEl) mon.workEl.appendChild(el.edgePreview);
+    if (el.seamBadge.parentElement !== mon.workEl) mon.workEl.appendChild(el.seamBadge);
+
+    const sz = DIMS[dock].standby;
+    const horiz = isHoriz(dock);
+    const dip = toDipReadout(offset, mon, dock);
+    const axis = horiz ? 'X' : 'Y';
+    const nearWall = state.targetPerpDist < (state.concept === 'platen' ? 160 : 150);
+
+    el.edgePreview.classList.add('visible');
+    el.edgePreview.dataset.dock = dock;
+    el.edgePreview.dataset.prox = String(nearWall);
+    el.edgePreview.style.width = `${sz.w}px`;
+    el.edgePreview.style.height = `${sz.h}px`;
+    el.edgePreview.style.left = '';
+    el.edgePreview.style.right = '';
+    el.edgePreview.style.top = '';
+    el.edgePreview.style.bottom = '';
+
+    const drawOff = state.concept === 'beacon' ? Math.round(phys.wallOffset) : offset;
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+    const clampedOff = clampNum(drawOff, 0, maxOff);
+
+    if (dock === 'right')      { el.edgePreview.style.right = '0px';  el.edgePreview.style.top = `${clampedOff}px`; }
+    else if (dock === 'left')  { el.edgePreview.style.left = '0px';   el.edgePreview.style.top = `${clampedOff}px`; }
+    else if (dock === 'top')   { el.edgePreview.style.top = '0px';    el.edgePreview.style.left = `${clampedOff}px`; }
+    else                       { el.edgePreview.style.bottom = '0px'; el.edgePreview.style.left = `${clampedOff}px`; }
+
+    // Debug HWND bounds size label
+    const meta = CONCEPT_META[state.concept];
+    const ew = horiz ? meta.ewH : meta.ewV;
+    const eh = horiz ? meta.ehH : meta.ehV;
+    el.edgeHwndLbl.textContent = `EDGE HWND ${ew}×${eh}`;
+    el.edgeHwndDebug.classList.toggle('align-right', dock === 'right');
+    el.edgeHwndDebug.classList.toggle('align-bottom', dock === 'top');
+
+    // Concept A text
+    if (horiz) el.epSocketTxt.textContent = `${nearWall ? 'LOCK' : 'SLOT'}:${DOCK_CODE[dock]} ${DOCK_ARROW[dock]} ${axis}:${dip}`;
+    else el.epSocketTxt.innerHTML = `${nearWall ? 'LCK' : DOCK_CODE[dock]}<br>${DOCK_ARROW[dock]}<br>${dip}`;
+
+    // Concept B text
+    if (horiz) el.epCaliperTxt.textContent = `DOCK:${DOCK_CODE[dock]} ${DOCK_ARROW[dock]} ${axis}:${dip}`;
+    else el.epCaliperTxt.innerHTML = `${DOCK_CODE[dock]}<br>${DOCK_ARROW[dock]}<br>${dip}`;
+
+    // Concept C live pre-docked standby slider
+    el.edgeLiveSlider.dataset.dock = dock;
+    el.epSbVChev.textContent = CHEV_OPEN[dock];
+    el.epSbHChev.textContent = CHEV_OPEN[dock];
+    el.epLiveTab.textContent = `PRE-DOCK · ${axis}:${dip}`;
+
+    if (targetChanged) {
+      el.edgeReticles.classList.remove('is-locked-steady');
+      void el.edgeReticles.offsetWidth;
+      el.edgeReticles.classList.add('is-locked-steady');
+      if (state.concept === 'beacon' && !state.reducedMotion) {
+        el.edgeLiveSlider.classList.remove('play-wipe-r', 'play-wipe-l', 'play-wipe-t', 'play-wipe-b');
+        void el.edgeLiveSlider.offsetWidth;
+        const wCls = dock === 'right' ? 'play-wipe-r' : (dock === 'left' ? 'play-wipe-l' : (dock === 'top' ? 'play-wipe-t' : 'play-wipe-b'));
+        el.edgeLiveSlider.classList.add(wCls);
+      }
+    } else if (!el.edgeReticles.classList.contains('is-locked-steady')) {
+      el.edgeReticles.classList.add('is-locked-steady');
+    }
+
+    // Concept C wall motion wake
+    if (state.concept === 'beacon' && !state.reducedMotion && Math.abs(phys.wallVel) > 0.6) {
+      const len = clampNum(Math.abs(phys.wallVel) * 2.1, 0, 44);
+      el.epLiveWake.style.opacity = clampNum(Math.abs(phys.wallVel) / 14, 0, 0.78).toFixed(2);
+      if (!horiz) {
+        el.epLiveWake.style.width = '3px'; el.epLiveWake.style.left = '0px';
+        el.epLiveWake.style.height = `${len.toFixed(1)}px`;
+        el.epLiveWake.style.top = phys.wallVel > 0 ? `${48 - len}px` : `${48 + sz.h}px`;
+      } else {
+        el.epLiveWake.style.height = '3px'; el.epLiveWake.style.top = '0px';
+        el.epLiveWake.style.width = `${len.toFixed(1)}px`;
+        el.epLiveWake.style.left = phys.wallVel > 0 ? `${48 - len}px` : `${48 + sz.w}px`;
+      }
+    } else {
+      el.epLiveWake.style.opacity = '0';
+    }
+
+    // M2 Top seam warning badge
+    if (mon.id === 'm2' && dock === 'top') {
+      el.seamBadge.classList.add('visible');
+      el.seamBadge.style.top = `${sz.h + 10}px`;
+      el.seamBadge.style.left = `${clampNum(clampedOff, 6, mon.workW - 180)}px`;
+    } else {
+      el.seamBadge.classList.remove('visible');
+    }
+  }
+
+  function applyCarrierVisuals(now, speed) {
+    const meta = CONCEPT_META[state.concept];
+    // Detach pop kick (0.86 -> 1.05 -> 1.0 over 160ms)
+    let popScale = 1;
+    if (!state.reducedMotion && phys.detachStart > 0) {
+      const elapsed = now - phys.detachStart;
+      if (elapsed < 160) {
+        const p = elapsed / 160;
+        popScale = p < 0.45
+          ? 0.86 + (1.05 - 0.86) * (1 - Math.pow(1 - p / 0.45, 3))
+          : 1.05 + (1.0 - 1.05) * (1 - Math.pow(1 - (p - 0.45) / 0.55, 3));
+      } else {
+        phys.detachStart = 0;
+      }
+    }
+
+    // Position the bounded Carrier HWND centered at (phys.x, phys.y)
+    el.carrierHwnd.style.transform = `translate3d(${(phys.x - meta.cw * 0.5).toFixed(1)}px, ${(phys.y - meta.ch * 0.5).toFixed(1)}px, 0)`;
+
+    // 360° axis-aware directional stretch (works equally cleanly vertically & horizontally)
+    let sx = 1, sy = 1;
+    if (!state.reducedMotion && speed > 0.25) {
+      const axisDiff = (Math.abs(phys.vx) - Math.abs(phys.vy)) / speed; // +1 horiz, -1 vert
+      const mag = clampNum(speed * 0.0044, 0, 0.075);
+      sx = 1 + mag * (0.32 + 0.68 * axisDiff);
+      sy = 1 + mag * (0.32 - 0.68 * axisDiff);
+    }
+
+    const shX = state.reducedMotion ? 5 : clampNum(5 - phys.vx * 0.45, -11, 14);
+    const shY = state.reducedMotion ? 6 : clampNum(6 - phys.vy * 0.45, -9, 15);
+    const shadowFilter = `drop-shadow(${shX.toFixed(1)}px ${shY.toFixed(1)}px 0 rgba(17,19,21,0.34))`;
+
+    if (!state.reducedMotion && speed > 0.4) {
+      phys.stripePos = (phys.stripePos + 0.4 + speed * 0.35) % 12;
+      el.carrierHwnd.style.setProperty('--car-stripe-pos', `${phys.stripePos.toFixed(2)}px`);
+    }
+
+    // Edge preview center for homing angles
+    const er = el.edgePreview.getBoundingClientRect();
+    const gx = er.left + er.width * 0.5;
+    const gy = er.top + er.height * 0.5;
+    const homeAngRad = Math.atan2(gy - phys.y, gx - phys.x);
+    const homeAngDeg = homeAngRad * 180 / Math.PI;
+
+    // 360° perimeter-cleared speed lines (always emerge cleanly outside hull silhouette)
+    if (!state.reducedMotion && speed > 1.8) {
+      const tailRad = Math.atan2(phys.vy, phys.vx) + Math.PI;
+      const tailDeg = tailRad * 180 / Math.PI;
+      const rx = state.concept === 'platen' ? 46 : (state.concept === 'beacon' ? 62 : 64);
+      const ry = state.concept === 'platen' ? 46 : (state.concept === 'beacon' ? 30 : 54);
+      const denom = Math.hypot(Math.cos(tailRad) / rx, Math.sin(tailRad) / ry);
+      const perimR = denom > 0.001 ? (1 / denom) + 6 : 52;
+      const len = clampNum((speed - 1.8) * 1.9, 0, 32);
+      el.carSpeedlines.style.transform = `rotate(${tailDeg.toFixed(1)}deg) translateX(${perimR.toFixed(1)}px)`;
+      el.carSpeedlines.style.opacity = clampNum((speed - 1.8) / 10, 0, 0.88).toFixed(3);
+      el.carSl1.style.width = `${(len * 0.72).toFixed(1)}px`;
+      el.carSl2.style.width = `${len.toFixed(1)}px`;
+      el.carSl3.style.width = `${(len * 0.56).toFixed(1)}px`;
+    } else {
+      el.carSpeedlines.style.opacity = '0';
+      el.carSl1.style.width = '0px';
+      el.carSl2.style.width = '0px';
+      el.carSl3.style.width = '0px';
+    }
+
+    // ---- CONCEPT A: MORPH-HULL ----
+    if (state.concept === 'morph') {
+      const dock = state.targetDock;
+      let hx = 0, hy = 0, px = 0, py = 0;
+      if (dock === 'right')      { hx = 46;  hy = 0;   px = -38; py = 0; }
+      else if (dock === 'left')  { hx = -46; hy = 0;   px = 38;  py = 0; }
+      else if (dock === 'top')   { hx = 0;   hy = -34; px = 0;   py = 24; }
+      else                       { hx = 0;   hy = 34;  px = 0;   py = -24; }
+
+      const hw = isHoriz(dock) ? 178 : 34;
+      const hh = isHoriz(dock) ? 30  : 118;
+      el.morphHull.style.marginLeft = `${-hw * 0.5}px`;
+      el.morphHull.style.marginTop  = `${-hh * 0.5}px`;
+      el.morphHull.style.transform = `translate3d(${hx}px, ${hy}px, 0) rotate(${phys.rot.toFixed(2)}deg) skewX(${phys.skewX.toFixed(2)}deg) scale(${(popScale * sx).toFixed(3)}, ${(popScale * sy).toFixed(3)})`;
+      el.morphHull.style.filter = shadowFilter;
+
+      // Horizon-locked Gimbal Pod with damped secondary spring lag
+      const lagX = state.reducedMotion ? 0 : clampNum(-phys.vx * 0.55, -8, 8);
+      const lagY = state.reducedMotion ? 0 : clampNum(-phys.vy * 0.55, -8, 8);
+      phys.podX += (lagX - phys.podX) * 0.24;
+      phys.podY += (lagY - phys.podY) * 0.24;
+      const podOx = px + phys.podX;
+      const podOy = py + phys.podY;
+      el.morphPod.style.marginLeft = '-56px';
+      el.morphPod.style.marginTop  = '-23px';
+      el.morphPod.style.transform = `translate3d(${podOx.toFixed(1)}px, ${podOy.toFixed(1)}px, 0) scale(${popScale.toFixed(3)})`;
+
+      // Dynamic 45° elbow SVG leader strut connecting tilted hull ↔ horizon-level pod
+      const cx = 124, cy = 108;
+      let ax = cx + hx, ay = cy + hy, bx = cx + podOx, by = cy + podOy;
+      if (dock === 'right')      { ax -= hw * 0.5; bx += 56; }
+      else if (dock === 'left')  { ax += hw * 0.5; bx -= 56; }
+      else if (dock === 'top')   { ay += hh * 0.5; by -= 23; }
+      else                       { ay -= hh * 0.5; by += 23; }
+      const mx = (ax + bx) * 0.5;
+      const my = (ay + by) * 0.5;
+      const pts = isHoriz(dock)
+        ? `${ax.toFixed(1)},${ay.toFixed(1)} ${ax.toFixed(1)},${my.toFixed(1)} ${bx.toFixed(1)},${my.toFixed(1)} ${bx.toFixed(1)},${by.toFixed(1)}`
+        : `${ax.toFixed(1)},${ay.toFixed(1)} ${mx.toFixed(1)},${ay.toFixed(1)} ${mx.toFixed(1)},${by.toFixed(1)} ${bx.toFixed(1)},${by.toFixed(1)}`;
+      el.morphStrutLine.setAttribute('points', pts);
+      el.morphJointHull.setAttribute('x', (ax - 2.5).toFixed(1));
+      el.morphJointHull.setAttribute('y', (ay - 2.5).toFixed(1));
+      el.morphJointPod.setAttribute('x', (bx - 2.5).toFixed(1));
+      el.morphJointPod.setAttribute('y', (by - 2.5).toFixed(1));
+
+      // Dual afterimages matching exact hull geometry
+      [el.morphG1, el.morphG2].forEach((g, i) => {
+        g.style.width = `${hw}px`;
+        g.style.height = `${hh}px`;
+        g.style.marginLeft = `${-hw * 0.5}px`;
+        g.style.marginTop  = `${-hh * 0.5}px`;
+      });
+      if (!state.reducedMotion && phys.trail.length > 0) {
+        const t1 = phys.trail[Math.max(0, phys.trail.length - 3)];
+        const t2 = phys.trail[Math.max(0, phys.trail.length - 6)];
+        el.morphG1.style.transform = `translate3d(${(hx + t1.x - phys.x).toFixed(1)}px, ${(hy + t1.y - phys.y).toFixed(1)}px, 0) rotate(${t1.rot.toFixed(2)}deg) skewX(${t1.skewX.toFixed(2)}deg)`;
+        el.morphG1.style.opacity = clampNum((speed - 2.2) / 14, 0, 0.38).toFixed(3);
+        el.morphG2.style.transform = `translate3d(${(hx + t2.x - phys.x).toFixed(1)}px, ${(hy + t2.y - phys.y).toFixed(1)}px, 0) rotate(${t2.rot.toFixed(2)}deg) skewX(${t2.skewX.toFixed(2)}deg)`;
+        el.morphG2.style.opacity = clampNum((speed - 4.0) / 16, 0, 0.2).toFixed(3);
+      } else {
+        el.morphG1.style.opacity = '0';
+        el.morphG2.style.opacity = '0';
+      }
+    }
+
+    // ---- CONCEPT B: GYRO-PLATEN ----
+    if (state.concept === 'platen') {
+      el.octCore.style.transform = `rotate(${phys.rot.toFixed(2)}deg) skewX(${phys.skewX.toFixed(2)}deg) scale(${(popScale * sx).toFixed(3)}, ${(popScale * sy).toFixed(3)})`;
+      el.octCore.style.filter = shadowFilter;
+
+      // Gyro-leveled 90° orbiting platen (strictly immune to core tilt/skew)
+      const targetDeg = PLATEN_DEG[state.targetDock];
+      if (state.reducedMotion) {
+        phys.platenDeg = targetDeg;
+        phys.platenExt = 0;
+      } else {
+        phys.platenDeg += shortAngleDelta(targetDeg, phys.platenDeg) * 0.24;
+        const targetExt = state.targetPerpDist < 160 ? clampNum((160 - state.targetPerpDist) / 110, 0, 1) * 9 : 0;
+        phys.platenExt += (targetExt - phys.platenExt) * 0.22;
+      }
+      el.platenOrbit.style.transform = `rotate(${phys.platenDeg.toFixed(2)}deg)`;
+      const shoeLeft = 49 + phys.platenExt;
+      el.platenShoe.style.left = `${shoeLeft.toFixed(1)}px`;
+      const strutW = 22 + phys.platenExt;
+      el.platenS1.style.width = `${strutW.toFixed(1)}px`;
+      el.platenS2.style.width = `${strutW.toFixed(1)}px`;
+
+      // Dual octagonal afterimages
+      if (!state.reducedMotion && phys.trail.length > 0) {
+        const t1 = phys.trail[Math.max(0, phys.trail.length - 3)];
+        const t2 = phys.trail[Math.max(0, phys.trail.length - 6)];
+        el.octG1.style.transform = `translate3d(${(t1.x - phys.x).toFixed(1)}px, ${(t1.y - phys.y).toFixed(1)}px, 0) rotate(${t1.rot.toFixed(2)}deg)`;
+        el.octG1.style.opacity = clampNum((speed - 2.2) / 14, 0, 0.36).toFixed(3);
+        el.octG2.style.transform = `translate3d(${(t2.x - phys.x).toFixed(1)}px, ${(t2.y - phys.y).toFixed(1)}px, 0) rotate(${t2.rot.toFixed(2)}deg)`;
+        el.octG2.style.opacity = clampNum((speed - 4.0) / 16, 0, 0.18).toFixed(3);
+      } else {
+        el.octG1.style.opacity = '0';
+        el.octG2.style.opacity = '0';
+      }
+    }
+
+    // ---- CONCEPT C: VECTOR-BEACON ----
+    if (state.concept === 'beacon') {
+      // Upright horizon-locked console with subtle speed micro-scale
+      const consoleScale = state.reducedMotion ? 1 : (1 - clampNum(speed * 0.002, 0, 0.035));
+      el.beaconConsole.style.transform = `scale(${(popScale * consoleScale).toFixed(3)})`;
+      el.beaconConsole.style.filter = shadowFilter;
+
+      const motionBlend = state.reducedMotion ? 0 : clampNum((speed - 0.9) / 2.6, 0, 1);
+      if (speed > 0.6) {
+        const vDeg = Math.atan2(phys.vy, phys.vx) * 180 / Math.PI;
+        phys.velAngleDeg += shortAngleDelta(vDeg, phys.velAngleDeg) * 0.3;
+      }
+      phys.homeAngleDeg += shortAngleDelta(homeAngDeg, phys.homeAngleDeg) * 0.26;
+
+      // High-speed swept delta-fins & Mach nose chevron
+      const flare = clampNum(speed * 0.9, 0, 10);
+      el.beaconFlightGroup.setAttribute('transform', `rotate(${phys.velAngleDeg.toFixed(1)})`);
+      el.beaconFlightGroup.setAttribute('opacity', motionBlend.toFixed(3));
+      el.beaconFinTop.setAttribute('points', `-54,-14 ${(-82 - flare * 0.7).toFixed(1)},${(-26 - flare).toFixed(1)} -66,-3`);
+      el.beaconFinBot.setAttribute('points', `-54,14 ${(-82 - flare * 0.7).toFixed(1)},${(26 + flare).toFixed(1)} -66,3`);
+      el.beaconNose.setAttribute('transform', `translate(${(flare * 0.5).toFixed(1)},0)`);
+
+      // Swept afterimages
+      if (!state.reducedMotion && motionBlend > 0.15) {
+        el.beaconGhost1.setAttribute('transform', `rotate(${phys.velAngleDeg.toFixed(1)}) translate(-7,0)`);
+        el.beaconGhost1.setAttribute('opacity', (motionBlend * 0.42).toFixed(3));
+        el.beaconGhost2.setAttribute('transform', `rotate(${phys.velAngleDeg.toFixed(1)}) translate(-15,0)`);
+        el.beaconGhost2.setAttribute('opacity', (motionBlend * 0.22).toFixed(3));
+      } else {
+        el.beaconGhost1.setAttribute('opacity', '0');
+        el.beaconGhost2.setAttribute('opacity', '0');
+      }
+
+      // Hover / approach homing dual-chevron caliper orbiting the console perimeter
+      const distToEdge = Math.hypot(gx - phys.x, gy - phys.y);
+      const showHome = distToEdge > 48 ? clampNum(1 - motionBlend * 0.65, 0.25, 1) : 0;
+      const hx = Math.cos(homeAngRad) * 76;
+      const hy = Math.sin(homeAngRad) * 42;
+      el.beaconHomingGroup.setAttribute('transform', `translate(${hx.toFixed(1)},${hy.toFixed(1)}) rotate(${homeAngDeg.toFixed(1)})`);
+      el.beaconHomingGroup.setAttribute('opacity', showHome.toFixed(3));
+    }
+  }
+
+  function renderTensionBridge(mon, dock, offset, pull) {
+    if (state.reducedMotion || pull <= 0.4) {
+      el.tensionBridge.classList.remove('visible');
+      el.shell.style.transform = '';
+      return;
+    }
+    if (el.tensionBridge.parentElement !== mon.workEl) mon.workEl.appendChild(el.tensionBridge);
+    const sz = DIMS[dock].standby;
+    const horiz = isHoriz(dock);
+    const tbColor = (pull / 9) > 0.75 ? '#F6540E' : signalHex();
+    el.tensionBridge.style.setProperty('--tb-color', tbColor);
+    el.tensionBridge.classList.add('visible');
+    el.tensionBridge.classList.toggle('vertical-bridge', horiz);
+    el.tensionBridge.style.cssText = `display:block;--tb-color:${tbColor};`;
+
+    const [b1, b2] = el.tensionBridge.children;
+    if (dock === 'right') {
+      el.shell.style.transform = `translate3d(${(-pull).toFixed(1)}px,0,0)`;
+      el.tensionBridge.style.right = '0px'; el.tensionBridge.style.top = `${offset}px`;
+      el.tensionBridge.style.width = `${pull.toFixed(1)}px`; el.tensionBridge.style.height = `${sz.h}px`;
+      b1.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.3)}px;height:2px;`;
+      b2.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.7)}px;height:2px;`;
+    } else if (dock === 'left') {
+      el.shell.style.transform = `translate3d(${pull.toFixed(1)}px,0,0)`;
+      el.tensionBridge.style.left = '0px'; el.tensionBridge.style.top = `${offset}px`;
+      el.tensionBridge.style.width = `${pull.toFixed(1)}px`; el.tensionBridge.style.height = `${sz.h}px`;
+      b1.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.3)}px;height:2px;`;
+      b2.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.7)}px;height:2px;`;
+    } else if (dock === 'top') {
+      el.shell.style.transform = `translate3d(0,${pull.toFixed(1)}px,0)`;
+      el.tensionBridge.style.top = '0px'; el.tensionBridge.style.left = `${offset}px`;
+      el.tensionBridge.style.width = `${sz.w}px`; el.tensionBridge.style.height = `${pull.toFixed(1)}px`;
+      b1.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.3)}px;width:2px;`;
+      b2.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.7)}px;width:2px;`;
+    } else {
+      el.shell.style.transform = `translate3d(0,${(-pull).toFixed(1)}px,0)`;
+      el.tensionBridge.style.bottom = '0px'; el.tensionBridge.style.left = `${offset}px`;
+      el.tensionBridge.style.width = `${sz.w}px`; el.tensionBridge.style.height = `${pull.toFixed(1)}px`;
+      b1.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.3)}px;width:2px;`;
+      b2.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.7)}px;width:2px;`;
+    }
+  }
+
+  function renderRailAndTag(mon, dock, offset, snappedPct, axisVel) {
+    if (el.rail.parentElement !== mon.workEl) mon.workEl.appendChild(el.rail);
+    if (el.clampStop.parentElement !== mon.workEl) mon.workEl.appendChild(el.clampStop);
+    if (el.coordTag.parentElement !== mon.workEl) mon.workEl.appendChild(el.coordTag);
+
+    const sz = DIMS[dock].standby;
+    const horiz = isHoriz(dock);
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+    const v = axisVel || 0;
+
+    el.rail.classList.add('visible');
+    el.rail.classList.toggle('vertical', !horiz);
+    el.rail.classList.toggle('horizontal', horiz);
+    el.rail.style.left = ''; el.rail.style.right = ''; el.rail.style.top = ''; el.rail.style.bottom = '';
+
+    if (!horiz) {
+      const top = Math.max(0, offset - 72);
+      const bot = Math.min(mon.workH, offset + sz.h + 72);
+      el.rail.style.top = `${top}px`; el.rail.style.height = `${bot - top}px`; el.rail.style.width = '6px';
+      el.rail.style[dock === 'right' ? 'right' : 'left'] = '0px';
+      el.railActive.style.cssText = `left:1px;width:2px;top:${offset - top}px;height:${sz.h}px;`;
+      if (!state.reducedMotion && Math.abs(v) > 0.6) {
+        const wl = clampNum(Math.abs(v) * 2.1, 0, 52);
+        el.railWake.style.cssText = `left:1px;width:2px;height:${wl.toFixed(1)}px;top:${(v > 0 ? Math.max(0, offset - top - wl) : offset - top + sz.h).toFixed(1)}px;opacity:${clampNum(Math.abs(v) / 14, 0, 0.72).toFixed(3)};`;
+      } else el.railWake.style.opacity = '0';
+
+      for (const [node, pct] of [[el.n25, 25], [el.n50, 50], [el.n75, 75]]) {
+        const y = Math.round(maxOff * pct / 100 + sz.h * 0.5) - top;
+        if (y >= 0 && y <= bot - top) {
+          node.style.cssText = `display:block;top:${y - 4}px;left:${dock === 'right' ? '-6px' : '6px'};border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:${dock === 'right' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none'};border-right:${dock === 'left' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none'};`;
+        } else node.style.display = 'none';
+      }
+    } else {
+      const left = Math.max(0, offset - 72);
+      const right = Math.min(mon.workW, offset + sz.w + 72);
+      el.rail.style.left = `${left}px`; el.rail.style.width = `${right - left}px`; el.rail.style.height = '6px';
+      el.rail.style[dock === 'top' ? 'top' : 'bottom'] = '0px';
+      el.railActive.style.cssText = `top:1px;height:2px;left:${offset - left}px;width:${sz.w}px;`;
+      if (!state.reducedMotion && Math.abs(v) > 0.6) {
+        const wl = clampNum(Math.abs(v) * 2.1, 0, 52);
+        el.railWake.style.cssText = `top:1px;height:2px;width:${wl.toFixed(1)}px;left:${(v > 0 ? Math.max(0, offset - left - wl) : offset - left + sz.w).toFixed(1)}px;opacity:${clampNum(Math.abs(v) / 14, 0, 0.72).toFixed(3)};`;
+      } else el.railWake.style.opacity = '0';
+
+      for (const [node, pct] of [[el.n25, 25], [el.n50, 50], [el.n75, 75]]) {
+        const x = Math.round(maxOff * pct / 100 + sz.w * 0.5) - left;
+        if (x >= 0 && x <= right - left) {
+          node.style.cssText = `display:block;left:${x - 4}px;top:${dock === 'top' ? '6px' : '-6px'};border-left:4px solid transparent;border-right:4px solid transparent;border-top:${dock === 'top' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none'};border-bottom:${dock === 'bottom' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none'};`;
+        } else node.style.display = 'none';
+      }
+    }
+
+    if (!state.freeDock) {
+      const safeMax = getClampSafeMax(mon, dock);
+      el.clampStop.classList.add('visible');
+      el.clampStop.style.left = ''; el.clampStop.style.right = ''; el.clampStop.style.top = ''; el.clampStop.style.bottom = '';
+      if (!horiz) {
+        el.clampStop.style.top = `${Math.min(mon.workH - 14, safeMax + sz.h)}px`;
+        el.clampStop.style[dock === 'right' ? 'right' : 'left'] = '2px';
+        el.clampStop.style.flexDirection = dock === 'right' ? 'row-reverse' : 'row';
+        el.clampStopBar.style.cssText = 'width:30px;height:6px;';
+      } else {
+        el.clampStop.style.left = `${Math.min(mon.workW - 44, safeMax + sz.w)}px`;
+        el.clampStop.style[dock === 'top' ? 'top' : 'bottom'] = '2px';
+        el.clampStop.style.flexDirection = 'column';
+        el.clampStopBar.style.cssText = 'width:6px;height:26px;';
+      }
+    } else {
+      el.clampStop.classList.remove('visible');
+    }
+
+    const pullShift = state.reducedMotion ? 0 : phys.railPull;
+    const dip = toDipReadout(offset, mon, dock);
+    el.coordText.textContent = `DOCK:${DOCK_CODE[dock]} · ${horiz ? 'X' : 'Y'}:${dip} · ${mon.label}`;
+    el.coordSnap.textContent = snappedPct ? `· ${snappedPct}%` : '';
+    el.coordTag.classList.add('visible');
+    el.coordTag.style.left = ''; el.coordTag.style.right = ''; el.coordTag.style.top = ''; el.coordTag.style.bottom = '';
+    if (dock === 'right')      { el.coordTag.style.right = `${Math.round(sz.w + 10 + pullShift)}px`; el.coordTag.style.top = `${clampNum(offset + (sz.h - 22) * 0.5, 6, mon.workH - 28)}px`; }
+    else if (dock === 'left')  { el.coordTag.style.left = `${Math.round(sz.w + 10 + pullShift)}px`;  el.coordTag.style.top = `${clampNum(offset + (sz.h - 22) * 0.5, 6, mon.workH - 28)}px`; }
+    else if (dock === 'top')   { el.coordTag.style.top = `${Math.round(sz.h + 10 + pullShift)}px`;   el.coordTag.style.left = `${clampNum(offset + 10, 6, mon.workW - 170)}px`; }
+    else                       { el.coordTag.style.bottom = `${Math.round(sz.h + 10 + pullShift)}px`;el.coordTag.style.left = `${clampNum(offset + 10, 6, mon.workW - 170)}px`; }
+  }
+
+  function updateTargetFromClient(clientX, clientY) {
+    const hit = hitMonitorByClient(clientX, clientY);
+    const { mx, my } = clientToMonCoords(clientX, clientY, hit.mon);
+    const origMon = getMon(state.origMonId);
+    const prevMon = state.targetMonId;
+    const prevDock = state.targetDock;
+    const sameMon = hit.mon.id === origMon.id;
+    const dOrig = sameMon ? perpDistToEdge(mx, my, origMon, state.origDock) : Infinity;
+
+    if (!state.autoDemo) {
+      if (state.phase === 'rail' && (!sameMon || dOrig >= DETACH_PX)) {
+        const sr = el.shell.getBoundingClientRect();
+        phys.x = sr.left + sr.width * 0.5;
+        phys.y = sr.top + sr.height * 0.5;
+        phys.vx = 0; phys.vy = 0; phys.rot = 0; phys.skewX = 0;
+        phys.trail.length = 0;
+        phys.detachStart = performance.now();
+        phys.railPull = 0; phys.railTargetPull = 0;
+        phys.wallOffset = state.origOffset;
+        phys.platenDeg = PLATEN_DEG[state.origDock];
+        el.shell.style.transform = '';
+        state.phase = 'detached';
+        el.shell.classList.add('is-detached-hidden');
+        el.rail.classList.remove('visible');
+        el.tensionBridge.classList.remove('visible');
+        el.clampStop.classList.remove('visible');
+        el.coordTag.classList.remove('visible');
+        triggerConceptSheen();
+      } else if (state.phase === 'detached' && sameMon && dOrig < REATTACH_PX) {
+        state.phase = 'rail';
+        el.shell.classList.remove('is-detached-hidden');
+        el.carrierHwnd.classList.remove('visible');
+        el.edgePreview.classList.remove('visible');
+        el.seamBadge.classList.remove('visible');
+      }
+    }
+
+    if (state.phase === 'rail') {
+      const dock = state.origDock;
+      const raw = isHoriz(dock) ? (mx - state.grabAlongOffset) : (my - state.grabAlongOffset);
+      const res = clampAndMagnet(raw, origMon, dock, true);
+      state.targetMonId = origMon.id;
+      state.targetDock = dock;
+      state.targetOffset = res.offset;
+      state.targetPerpDist = dOrig;
+      state.snappedPct = res.snappedPct;
+      phys.railTargetOffset = res.offset;
+      phys.railSnappedPct = res.snappedPct;
+      phys.railTargetPull = state.reducedMotion ? 0 : clampNum((dOrig - 14) / (DETACH_PX - 14), 0, 1) * 9;
+      mountShell(origMon, dock, res.offset, 'standby');
+      renderRailAndTag(origMon, dock, Math.round(phys.railOffset), res.snappedPct, phys.railVel);
+      renderTensionBridge(origMon, dock, Math.round(phys.railOffset), phys.railPull);
+    } else {
+      const dock = nearestEdge(mx, my, hit.mon, state.targetDock);
+      const sz = DIMS[dock].standby;
+      const raw = isHoriz(dock) ? (mx - sz.w * 0.5) : (my - sz.h * 0.5);
+      const res = clampAndMagnet(raw, hit.mon, dock, false);
+      const changed = prevMon !== hit.mon.id || prevDock !== dock;
+      state.targetMonId = hit.mon.id;
+      state.targetDock = dock;
+      state.targetOffset = res.offset;
+      state.targetPerpDist = perpDistToEdge(mx, my, hit.mon, dock);
+      state.snappedPct = null;
+      if (changed) phys.wallOffset = res.offset;
+
+      el.carrierHwnd.classList.add('visible');
+      phys.targetX = clientX;
+      phys.targetY = clientY;
+      updateCarrierTelemetry(hit.mon, dock, res.offset);
+      renderEdgePreview(hit.mon, dock, res.offset, changed);
+      if (changed) triggerConceptSheen();
+      if (state.reducedMotion) {
+        phys.x = clientX; phys.y = clientY;
+        phys.wallOffset = res.offset;
+        applyCarrierVisuals(performance.now(), 0);
+      }
+    }
+    updateTelemetry();
+  }
+
+  function physicsTick(now) {
+    phys.rafId = 0;
+    if (!state.dragging && !state.autoDemo) return;
+
+    const rawDt = phys.lastTs ? (now - phys.lastTs) : 16.67;
+    const dt = clampNum(rawDt, 4, 40);
+    phys.lastTs = now;
+
+    // Procedural auto-cruise demo path (smoothly visits R -> T -> L -> B & across M1/M2 in dual mode)
+    if (state.autoDemo) {
+      const t = ((now - phys.demoStart) * 0.001) / Math.max(1, state.motionScale * 0.72);
+      const mons = getMonitors();
+      const firstR = mons[0].workEl.getBoundingClientRect();
+      const lastR = mons[mons.length - 1].workEl.getBoundingClientRect();
+      const cx = (firstR.left + firstR.right) * 0.5;
+      const top = firstR.top + 56;
+      const bot = lastR.bottom - 56;
+      const cy = (top + bot) * 0.5;
+      const rx = Math.min(firstR.width, lastR.width) * 0.42;
+      const ry = (bot - top) * 0.44;
+      const dx = cx + Math.cos(t * 1.12) * rx;
+      const dy = cy + Math.sin(t * 2.24) * ry * 0.58 + Math.sin(t * 0.7) * ry * 0.42;
+      updateTargetFromClient(dx, dy);
+    }
+
+    if (state.phase === 'detached') {
+      if (state.reducedMotion) {
+        phys.x = phys.targetX; phys.y = phys.targetY;
+        phys.vx = 0; phys.vy = 0; phys.rot = 0; phys.skewX = 0;
+        phys.wallOffset = state.targetOffset; phys.wallVel = 0;
+      } else {
+        const alpha = 1 - Math.exp(-dt * 0.028);
+        const nx = phys.x + (phys.targetX - phys.x) * alpha;
+        const ny = phys.y + (phys.targetY - phys.y) * alpha;
+        const sDt = 16.67 / dt;
+        phys.vx = phys.vx * 0.45 + (nx - phys.x) * sDt * 0.55;
+        phys.vy = phys.vy * 0.45 + (ny - phys.y) * sDt * 0.55;
+        phys.x = nx; phys.y = ny;
+
+        const speed = Math.hypot(phys.vx, phys.vy);
+        const tRot = speed < 0.25 ? 0 : clampNum(phys.vx * 0.52 + phys.vy * (phys.vx >= 0 ? 0.16 : -0.16), -11, 11);
+        const tSkew = speed < 0.25 ? 0 : clampNum(-phys.vx * 0.36, -7, 7);
+        phys.rot += (tRot - phys.rot) * 0.26;
+        phys.skewX += (tSkew - phys.skewX) * 0.26;
+
+        // Smooth wall glide for Concept C live pre-dock slider
+        const wa = 1 - Math.exp(-dt * 0.036);
+        const nextWall = phys.wallOffset + (state.targetOffset - phys.wallOffset) * wa;
+        phys.wallVel = phys.wallVel * 0.5 + (nextWall - phys.wallOffset) * sDt * 0.5;
+        phys.wallOffset = nextWall;
+
+        phys.trail.push({ x: phys.x, y: phys.y, rot: phys.rot, skewX: phys.skewX });
+        if (phys.trail.length > 8) phys.trail.shift();
+      }
+      const sp = Math.hypot(phys.vx, phys.vy);
+      el.teleSpeed.textContent = sp.toFixed(1);
+      applyCarrierVisuals(now, sp);
+      if (state.concept === 'beacon') {
+        renderEdgePreview(getMon(state.targetMonId), state.targetDock, state.targetOffset, false);
+      }
+    } else if (state.phase === 'rail') {
+      const mon = getMon(state.targetMonId);
+      const dock = state.targetDock;
+      if (state.reducedMotion) {
+        phys.railOffset = phys.railTargetOffset; phys.railVel = 0; phys.railPull = 0;
+      } else {
+        const a = 1 - Math.exp(-dt * 0.032);
+        const nextOff = phys.railOffset + (phys.railTargetOffset - phys.railOffset) * a;
+        phys.railVel = phys.railVel * 0.5 + (nextOff - phys.railOffset) * (16.67 / dt) * 0.5;
+        phys.railOffset = nextOff;
+        phys.railPull += (phys.railTargetPull - phys.railPull) * 0.34;
+      }
+      el.teleSpeed.textContent = Math.abs(phys.railVel).toFixed(1);
+      renderRailAndTag(mon, dock, Math.round(phys.railOffset), phys.railSnappedPct, phys.railVel);
+      renderTensionBridge(mon, dock, Math.round(phys.railOffset), phys.railPull);
+    }
+
+    phys.rafId = requestAnimationFrame(physicsTick);
+  }
+
+  function ensurePhysicsLoop() {
+    if (!phys.rafId) {
+      phys.lastTs = performance.now();
+      phys.rafId = requestAnimationFrame(physicsTick);
+    }
+  }
+
+  function stopPhysicsLoop() {
+    if (phys.rafId) { cancelAnimationFrame(phys.rafId); phys.rafId = 0; }
+    phys.lastTs = 0; phys.vx = 0; phys.vy = 0; phys.rot = 0; phys.skewX = 0;
+    phys.railVel = 0; phys.railPull = 0; phys.railTargetPull = 0; phys.wallVel = 0;
+    phys.trail.length = 0;
+    el.shell.style.transform = '';
+    el.teleSpeed.textContent = '0.0';
+  }
+
+  function hideOverlays() {
+    stopPhysicsLoop();
+    el.rail.classList.remove('visible');
+    el.tensionBridge.classList.remove('visible');
+    el.clampStop.classList.remove('visible');
+    el.coordTag.classList.remove('visible');
+    el.edgePreview.classList.remove('visible');
+    el.edgeReticles.classList.remove('is-locked-steady');
+    el.seamBadge.classList.remove('visible');
+    el.carrierHwnd.classList.remove('visible');
+  }
+
+  function stopAutoDemo() {
+    if (!state.autoDemo) return;
+    state.autoDemo = false;
+    el.btnAutoDemo.classList.remove('active-orange');
+    el.btnAutoDemo.textContent = '▶ 自动巡航';
+    state.phase = 'idle';
+    hideOverlays();
+    el.shell.classList.remove('is-dragging', 'is-detached-hidden');
+    applyRestingView();
+  }
+
+  function toggleAutoDemo() {
+    if (state.autoDemo) {
+      stopAutoDemo();
+      return;
+    }
+    state.autoDemo = true;
+    state.dragging = false;
+    state.phase = 'detached';
+    el.btnAutoDemo.classList.add('active-orange');
+    el.btnAutoDemo.textContent = '■ 停止巡航';
+    const sr = el.shell.getBoundingClientRect();
+    phys.x = sr.left + sr.width * 0.5;
+    phys.y = sr.top + sr.height * 0.5;
+    phys.targetX = phys.x; phys.targetY = phys.y;
+    phys.detachStart = performance.now();
+    phys.demoStart = performance.now();
+    phys.wallOffset = state.offset;
+    el.shell.classList.add('is-detached-hidden');
+    el.carrierHwnd.classList.add('visible');
+    triggerConceptSheen();
+    ensurePhysicsLoop();
+    updateTelemetry();
+  }
+
+  function updateTelemetry() {
+    const pLabel = state.autoDemo ? 'AUTO-DEMO' : (state.phase === 'idle' ? 'IDLE' : (state.phase === 'rail' ? 'RAIL' : 'DETACHED'));
+    el.telePhase.textContent = pLabel;
+    el.telePhasePill.classList.toggle('is-rail', !state.autoDemo && state.phase === 'rail');
+    el.telePhasePill.classList.toggle('is-detached', !state.autoDemo && state.phase === 'detached');
+    el.telePhasePill.classList.toggle('is-demo', state.autoDemo);
+
+    const mon = getMon(state.dragging || state.autoDemo ? state.targetMonId : state.monId);
+    const dock = state.dragging || state.autoDemo ? state.targetDock : state.dock;
+    const off = state.dragging || state.autoDemo ? state.targetOffset : state.offset;
+    el.teleMon.textContent = `${mon.label} · ${mon.dpiPct}`;
+    el.teleDock.textContent = DOCK_CODE[dock];
+    el.telePos.textContent = `${isHoriz(dock) ? 'X' : 'Y'}:${toDipReadout(off, mon, dock)} DIP`;
+  }
+
+  function applyRestingView() {
+    const want = state.tone === 'standby' ? 'silent' : 'standby';
+    state.view = want;
+    mountShell(getMon(state.monId), state.dock, state.offset, want);
+    updateTelemetry();
+  }
+
+  function cancelDrag() {
+    if (!state.dragging) return;
+    state.dragging = false; state.pointerDown = false; state.phase = 'idle';
+    hideOverlays();
+    el.shell.classList.remove('is-dragging', 'is-detached-hidden');
+    el.shell.classList.add('is-settling');
+    state.monId = state.origMonId; state.dock = state.origDock; state.offset = state.origOffset;
+    applyRestingView();
+    window.setTimeout(() => el.shell.classList.remove('is-settling'), 200);
+    el.teleHint.textContent = '已取消拖动并回到原位';
+  }
+
+  function commitDrop() {
+    const switched = state.targetMonId !== state.origMonId || state.targetDock !== state.origDock;
+    state.monId = state.targetMonId;
+    state.dock = state.targetDock;
+    state.offset = state.targetOffset;
+    state.dragging = false; state.phase = 'idle';
+    hideOverlays();
+    el.shell.classList.remove('is-dragging', 'is-detached-hidden');
+
+    window.clearTimeout(state.silentHoldTimer);
+    if (state.tone === 'standby') {
+      state.view = 'standby';
+      mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+      state.silentHoldTimer = window.setTimeout(() => {
+        if (!state.dragging && !state.autoDemo && state.tone === 'standby' && state.view === 'standby') {
+          state.view = 'silent';
+          mountShell(getMon(state.monId), state.dock, state.offset, 'silent');
+        }
+      }, 800);
+    } else {
+      state.view = 'standby';
+      mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+    }
+
+    if (switched) {
+      restartAnim(el.shell, 'play-drop-wipe');
+      restartAnim(el.shell, 'play-sheen');
+    }
+    restartAnim(el.shellReticles, 'is-pulse-once');
+    const mon = getMon(state.monId);
+    el.teleHint.textContent = `已吸附到 ${mon.label} · DOCK:${DOCK_CODE[state.dock]} · ${isHoriz(state.dock) ? 'X' : 'Y'}:${toDipReadout(state.offset, mon, state.dock)} DIP`;
+    updateTelemetry();
+  }
+
+  /* =====================================================================
+   *  Pointer & Keyboard Bindings
+   * ===================================================================== */
+  el.shell.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (state.autoDemo) stopAutoDemo();
+    const inHeader = Boolean(e.target.closest('#exp-header'));
+    if (state.view === 'expanded' && !(state.dragHeader && inHeader)) return;
+
+    state.pointerDown = true;
+    state.pointerId = e.pointerId;
+    state.downFromHeader = state.view === 'expanded' && inHeader;
+    state.downClientX = e.clientX;
+    state.downClientY = e.clientY;
+    state.origMonId = state.monId;
+    state.origDock = state.dock;
+    state.origOffset = state.offset;
+    state.targetMonId = state.monId;
+    state.targetDock = state.dock;
+    state.targetOffset = state.offset;
+
+    const mon = getMon(state.monId);
+    const { mx, my } = clientToMonCoords(e.clientX, e.clientY, mon);
+    state.grabAlongOffset = isHoriz(state.dock) ? (mx - state.offset) : (my - state.offset);
+    if (state.view === 'expanded') {
+      const sz = DIMS[state.dock].standby;
+      state.grabAlongOffset = (isHoriz(state.dock) ? sz.w : sz.h) * 0.5;
+    }
+    el.shell.setPointerCapture(e.pointerId);
+  });
+
+  el.shell.addEventListener('pointermove', (e) => {
+    if (!state.pointerDown || e.pointerId !== state.pointerId) return;
+    const dist = Math.hypot(e.clientX - state.downClientX, e.clientY - state.downClientY);
+    if (!state.dragging) {
+      if (dist < (state.downFromHeader ? 8 : 6)) return;
+      state.dragging = true;
+      state.suppressNextClick = true;
+      window.clearTimeout(state.silentHoldTimer);
+      state.view = 'standby';
+      el.shell.dataset.state = 'standby';
+      el.shell.classList.add('is-dragging');
+      state.phase = 'rail';
+      phys.railOffset = state.origOffset;
+      phys.railTargetOffset = state.origOffset;
+      phys.railPull = 0; phys.railTargetPull = 0;
+      ensurePhysicsLoop();
+    }
+    updateTargetFromClient(e.clientX, e.clientY);
+  });
+
+  function finishPointer(e) {
+    if (!state.pointerDown || (e.pointerId !== undefined && e.pointerId !== state.pointerId)) return;
+    if (el.shell.hasPointerCapture(state.pointerId)) el.shell.releasePointerCapture(state.pointerId);
+    state.pointerDown = false; state.pointerId = null;
+    if (state.dragging) commitDrop();
+  }
+  el.shell.addEventListener('pointerup', finishPointer);
+  el.shell.addEventListener('pointercancel', cancelDrag);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === '1') applyConcept('morph');
+    else if (e.key === '2') applyConcept('platen');
+    else if (e.key === '3') applyConcept('beacon');
+    else if (e.key === 'Escape') {
+      if (state.autoDemo) stopAutoDemo();
+      else if (state.dragging) cancelDrag();
+      else if (state.view === 'expanded') applyRestingView();
+    }
+  });
+  window.addEventListener('contextmenu', (e) => {
+    if (state.dragging) { e.preventDefault(); cancelDrag(); }
+  });
+
+  el.silentView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.suppressNextClick) { state.suppressNextClick = false; return; }
+    state.view = 'expanded';
+    mountShell(getMon(state.monId), state.dock, state.offset, 'expanded');
+    restartAnim(el.shell, 'play-drop-wipe');
+  });
+  el.standbyView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.suppressNextClick) { state.suppressNextClick = false; return; }
+    state.view = 'expanded';
+    mountShell(getMon(state.monId), state.dock, state.offset, 'expanded');
+    restartAnim(el.shell, 'play-drop-wipe');
+  });
+  el.expHeader.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.suppressNextClick) { state.suppressNextClick = false; return; }
+    applyRestingView();
+  });
+  document.addEventListener('click', (e) => {
+    if (state.view === 'expanded' && !el.shell.contains(e.target) && !e.target.closest('#bench-header')) {
+      applyRestingView();
+    }
+  });
+
+  el.shell.addEventListener('mouseenter', () => {
+    if (state.dragging || state.autoDemo || state.view !== 'silent') return;
+    if (state.monId === 'm2' && state.dock === 'top') {
+      state.dwellStart = performance.now();
+      const tick = (now) => {
+        if (!state.dwellStart) return;
+        const p = Math.min(1, (now - state.dwellStart) / 320);
+        el.silentDwell.style.transform = `scaleX(${p.toFixed(3)})`;
+        if (p >= 1) {
+          state.dwellStart = 0;
+          el.silentDwell.style.transform = 'scaleX(0)';
+          state.view = 'standby';
+          mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+        } else {
+          state.dwellRaf = requestAnimationFrame(tick);
+        }
+      };
+      state.dwellRaf = requestAnimationFrame(tick);
+    } else {
+      state.view = 'standby';
+      mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+    }
+  });
+  el.shell.addEventListener('mouseleave', () => {
+    if (state.dwellStart) {
+      state.dwellStart = 0;
+      cancelAnimationFrame(state.dwellRaf);
+      el.silentDwell.style.transform = 'scaleX(0)';
+    }
+    if (!state.dragging && !state.autoDemo && state.tone === 'standby' && state.view === 'standby') {
+      window.clearTimeout(state.silentHoldTimer);
+      state.silentHoldTimer = window.setTimeout(() => {
+        if (!state.dragging && !state.autoDemo && state.tone === 'standby' && state.view === 'standby') {
+          state.view = 'silent';
+          mountShell(getMon(state.monId), state.dock, state.offset, 'silent');
+        }
+      }, 280);
+    }
+  });
+
+  /* =====================================================================
+   *  Top Bench Controls
+   * ===================================================================== */
+  document.querySelectorAll('[data-concept-btn]').forEach(btn => {
+    btn.addEventListener('click', () => applyConcept(btn.dataset.conceptBtn));
+  });
+  document.querySelectorAll('[data-concept-card]').forEach(card => {
+    card.addEventListener('click', () => applyConcept(card.dataset.conceptCard));
+  });
+
+  document.querySelectorAll('[data-display]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.displayMode = btn.dataset.display;
+      document.querySelectorAll('[data-display]').forEach(b => b.classList.toggle('active', b === btn));
+      el.stageSingle.style.display = state.displayMode === 'single' ? 'block' : 'none';
+      el.stageDual.style.display = state.displayMode === 'dual' ? 'block' : 'none';
+      if (state.displayMode === 'single') state.monId = 'm2';
+      const mon = getMon(state.monId);
+      state.offset = Math.min(state.offset, getMaxOffset(mon, state.dock, 'standby'));
+      mountShell(mon, state.dock, state.offset);
+      applyScale();
+      updateTelemetry();
+    });
+  });
+
+  document.querySelectorAll('[data-tone-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.tone = btn.dataset.toneBtn;
+      document.querySelectorAll('[data-tone-btn]').forEach(b => b.classList.remove('active', 'active-blue', 'active-gray'));
+      btn.classList.add(state.tone === 'caution' ? 'active' : (state.tone === 'unread' ? 'active-blue' : 'active-gray'));
+      updateToneVisuals();
+      if (!state.autoDemo) applyRestingView();
+    });
+  });
+
+  document.getElementById('btn-free-dock').addEventListener('click', (e) => {
+    state.freeDock = !state.freeDock;
+    e.currentTarget.classList.toggle('active-blue', state.freeDock);
+    e.currentTarget.textContent = state.freeDock ? '全边自由停靠' : '安全区钳制';
+    const mon = getMon(state.monId);
+    state.offset = Math.min(state.offset, getMaxOffset(mon, state.dock, 'standby'));
+    mountShell(mon, state.dock, state.offset);
+    updateTelemetry();
+  });
+
+  document.getElementById('btn-drag-header').addEventListener('click', (e) => {
+    state.dragHeader = !state.dragHeader;
+    e.currentTarget.classList.toggle('active', state.dragHeader);
+    document.body.dataset.dragHeader = String(state.dragHeader);
+  });
+
+  document.getElementById('btn-debug-hwnd').addEventListener('click', (e) => {
+    state.debugHwnd = !state.debugHwnd;
+    e.currentTarget.classList.toggle('active-blue', state.debugHwnd);
+    el.root.dataset.debugHwnd = String(state.debugHwnd);
+  });
+
+  el.btnAutoDemo.addEventListener('click', toggleAutoDemo);
+
+  document.getElementById('btn-bg').addEventListener('click', (e) => {
+    state.bg = state.bg === 'dark' ? 'light' : 'dark';
+    el.scaler.dataset.bg = state.bg;
+    e.currentTarget.textContent = state.bg === 'dark' ? '深色壁纸' : '浅色窗口';
+  });
+
+  document.getElementById('sel-speed').addEventListener('change', (e) => {
+    state.motionScale = Number(e.target.value) || 1;
+    el.root.style.setProperty('--motion-scale', String(state.motionScale));
+  });
+
+  el.btnReduced.addEventListener('click', (e) => {
+    state.reducedMotion = !state.reducedMotion;
+    e.currentTarget.classList.toggle('active', state.reducedMotion);
+    el.root.dataset.reducedMotion = String(state.reducedMotion);
+  });
+
+  window.addEventListener('resize', applyScale);
+
+  // Init
+  el.root.dataset.reducedMotion = String(state.reducedMotion);
+  el.btnReduced.classList.toggle('active', state.reducedMotion);
+  updateToneVisuals();
+  applyConcept('morph');
+  mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+  applyScale();
+  updateTelemetry();
+})();
+</script>
+</body>
+</html>

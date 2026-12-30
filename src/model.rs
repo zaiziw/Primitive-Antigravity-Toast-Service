@@ -127,6 +127,23 @@ impl DockEdge {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockMonitorPref {
+    #[default]
+    Secondary,
+    Primary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DragStyle {
+    #[default]
+    Morph,
+    Platen,
+    Beacon,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub x: Option<i32>,
@@ -150,6 +167,12 @@ pub struct AppConfig {
     pub top_dwell_ms: u32,
     #[serde(default)]
     pub dock_offset_dip: Option<f32>,
+    #[serde(default)]
+    pub dock_monitor: DockMonitorPref,
+    #[serde(default)]
+    pub dock_monitor_device: Option<String>,
+    #[serde(default)]
+    pub drag_style: DragStyle,
 }
 
 fn default_true() -> bool {
@@ -178,6 +201,9 @@ impl Default for AppConfig {
             peek_auto_hide: true,
             top_dwell_ms: default_top_dwell_ms(),
             dock_offset_dip: None,
+            dock_monitor: DockMonitorPref::default(),
+            dock_monitor_device: None,
+            drag_style: DragStyle::default(),
         }
     }
 }
@@ -951,6 +977,44 @@ mod tests {
         assert!(cfg.peek_auto_hide);
         assert_eq!(cfg.top_dwell_ms, 320);
         assert_eq!(cfg.dock_offset_dip, None);
+        assert_eq!(cfg.dock_monitor, DockMonitorPref::Secondary);
+        assert_eq!(cfg.dock_monitor_device, None);
+        assert_eq!(cfg.drag_style, DragStyle::Morph);
+    }
+
+    #[test]
+    fn drag_style_serde_roundtrip() {
+        for (style, json) in [
+            (DragStyle::Morph, "\"morph\""),
+            (DragStyle::Platen, "\"platen\""),
+            (DragStyle::Beacon, "\"beacon\""),
+        ] {
+            assert_eq!(serde_json::to_string(&style).unwrap(), json);
+            assert_eq!(serde_json::from_str::<DragStyle>(json).unwrap(), style);
+        }
+        for style in [DragStyle::Platen, DragStyle::Beacon] {
+            let mut cfg = AppConfig::default();
+            cfg.drag_style = style;
+            let json = serde_json::to_string(&cfg).unwrap();
+            let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.drag_style, style);
+        }
+    }
+
+    #[test]
+    fn dock_monitor_pref_serde_roundtrip() {
+        let mut cfg = AppConfig::default();
+        cfg.dock_monitor = DockMonitorPref::Primary;
+        cfg.dock_monitor_device = Some(r"\\.\DISPLAY1".to_string());
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"dock_monitor\":\"primary\""));
+        assert!(json.contains("\"dock_monitor_device\":\"\\\\\\\\.\\\\DISPLAY1\""));
+        let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.dock_monitor, DockMonitorPref::Primary);
+        assert_eq!(
+            decoded.dock_monitor_device.as_deref(),
+            Some(r"\\.\DISPLAY1")
+        );
     }
 
     #[test]

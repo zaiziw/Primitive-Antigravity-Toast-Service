@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-reduced-motion="false" data-concept="morph">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PATS · Primitive Antigravity Toast Service — 原生通知侧边栏交互展示</title>
+  <meta name="description" content="Windows 10/11 极轻原生 Rust 常驻通知侧边栏，实时捕获 Antigravity 待审批与完成通知，支持四向贴边状态机、三种原生拖曳吸附动效与无键盘 UIAutomation 对话直达。" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./demo.js" defer></script>
+</head>
+<body>
+  <!-- Sticky Top Navigation -->
+  <header class="site-nav">
+    <div class="nav-inner">
+      <a class="nav-brand" href="#top" aria-label="PATS 首页">
+        <span class="nav-brand-bar" aria-hidden="true"></span>
+        <span class="nav-brand-code">PATS // NOTIF</span>
+        <span class="nav-brand-ver">v0.1.0</span>
+      </a>
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#demo-stage">交互演示</a>
+        <a href="#drag-styles">三态拖曳</a>
+        <a href="#features">核心能力</a>
+        <a href="#quickstart">构建与隐私</a>
+      </nav>
+      <a class="nav-gh-btn" href="https://github.com/zaiziw/Primitive-Antigravity-Toast-Service" target="_blank" rel="noopener noreferrer">
+        <span>GitHub</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="hero-grid-bg" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span>PATS // WINDOWS 10·11 NATIVE SIDEBAR · INTERACTIVE SHOWCASE</span>
+        </div>
+        <h1 class="hero-title">Primitive Antigravity Toast Service</h1>
+        <p class="hero-lead">
+          基于 <strong>Rust + Win32 + Direct2D</strong> 构建的极轻常驻通知侧边栏。
+          实时保留 <strong>Antigravity</strong> 的「待审批 / 会话完成」系统通知，
+          提供四向贴边状态机、三套两段式拖曳吸附动效，以及零模拟按键的原生 UIAutomation 对话直达。
+        </p>
+
+        <div class="hero-actions">
+          <a class="ak-action ak-action--primary" href="#demo-stage">
+            <span>立即体验交互动效</span>
+            <span class="ak-arrow" aria-hidden="true">▾</span>
+          </a>
+          <a class="ak-action" href="https://github.com/zaiziw/Primitive-Antigravity-Toast-Service" target="_blank" rel="noopener noreferrer">
+            <span>查看源码 / Releases</span>
+            <span class="ak-arrow" aria-hidden="true">↗</span>
+          </a>
+        </div>
+
+        <dl class="hero-specs">
+          <div class="spec-cell">
+            <dt>Release 单文件</dt>
+            <dd>~1.9 MB</dd>
+            <span class="spec-sub">零 Electron / WebView 依赖</span>
+          </div>
+          <div class="spec-cell">
+            <dt>贴边状态机</dt>
+            <dd>4 STATES</dd>
+            <span class="spec-sub">静默 / 待机 / 预览 / 展开</span>
+          </div>
+          <div class="spec-cell">
+            <dt>原生拖曳动效</dt>
+            <dd>3 STYLES</dd>
+            <span class="spec-sub">两段式换边拖曳（A / B / C）</span>
+          </div>
+          <div class="spec-cell">
+            <dt>网络与权限</dt>
+            <dd>100% OFFLINE</dd>
+            <span class="spec-sub">只读快照 · 零遥测零上传</span>
+          </div>
+        </dl>
+      </div>
+      <div class="ak-ruler" aria-hidden="true"></div>
+    </section>
+
+    <!-- Interactive Desktop Stage -->
+    <section id="demo-stage" class="section stage-section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">INTERACTIVE WEB DEMO · 同步复刻 Win32 + Direct2D 交互与动效</div>
+          <div class="section-head-row">
+            <h2 class="section-title">在线交互模拟桌面</h2>
+            <p class="section-note">本页为浏览器模拟演示（非真实系统通知），可在下方直接模拟新通知、单击滑块展开，或拖曳滑块换边吸附。</p>
+          </div>
+        </div>
+
+        <div class="stage-frame">
+          <!-- Stage Control Bar (3-zone layout) -->
+          <div class="stage-bar" role="toolbar" aria-label="交互演示控制栏">
+            <div class="bar-zone bar-zone--triggers" role="group" aria-label="模拟通知">
+              <span class="zone-label">模拟通知</span>
+              <button type="button" class="trigger-btn trigger-btn--caution" id="btn-sim-approval">+ 待审批</button>
+              <button type="button" class="trigger-btn trigger-btn--info" id="btn-sim-finished">+ 已完成</button>
+            </div>
+
+            <div class="bar-zone bar-zone--styles">
+              <span class="zone-label">拖曳样式</span>
+              <div class="ak-segmented" role="group" aria-label="拖曳样式">
+                <button type="button" class="seg-btn active" data-concept="morph">A · 真态换向舱</button>
+                <button type="button" class="seg-btn" data-concept="platen">B · 八角环轨靴</button>
+                <button type="button" class="seg-btn" data-concept="beacon">C · 矢量实景舱</button>
+              </div>
+            </div>
+
+            <div class="bar-zone bar-zone--utils" role="group" aria-label="演示与辅助开关">
+              <button type="button" class="util-demo-btn" id="btn-auto-demo">▶ 自动演示</button>
+              <span class="bar-sep" aria-hidden="true"></span>
+              <button type="button" class="util-btn" id="btn-bg-toggle">浅色背景</button>
+              <button type="button" class="util-btn" id="btn-reduced-motion">减弱动效</button>
+            </div>
+          </div>
+
+          <!-- Responsive Viewport -->
+          <div class="stage-viewport" id="stage-viewport">
+            <div class="stage-scaler" id="stage-scaler" data-bg="light">
+              <!-- DESKTOP STAGE -->
+              <div id="stage-single">
+                <div class="monitor-frame single" style="width:1060px;">
+                  <div class="desktop-work" id="work-single" style="width:1060px;height:620px;">
+                    <div class="mon-tag">DESKTOP // WORKSPACE</div>
+                    <div class="mock-win" style="left:48px;top:96px;width:620px;height:420px;">
+                      <div class="mock-win-bar">
+                        <span>Antigravity — Workspace</span>
+                        <span>agy-notif-bar</span>
+                      </div>
+                      <div class="mock-win-body">
+                        <div class="mock-line" style="width:42%;height:11px;opacity:0.32;"></div>
+                        <div class="mock-line" style="width:82%;"></div>
+                        <div class="mock-line" style="width:68%;"></div>
+                        <div class="mock-line" style="width:76%;"></div>
+                        <div style="height:8px;"></div>
+                        <div class="mock-line" style="width:36%;height:10px;opacity:0.28;"></div>
+                        <div class="mock-line" style="width:64%;"></div>
+                        <div class="mock-line" style="width:54%;"></div>
+                      </div>
+                    </div>
+                    <div class="desktop-hint">单击滑块展开面板 · 拖曳滑块沿边对齐或拉离换边 · 点击空白处收起（全部已读后自动收为静默条）</div>
+                    <div class="jump-banner" id="jump-banner" role="status" aria-live="polite">
+                      <span class="jump-banner-tag" id="jump-banner-tag">UIA TIER 1</span>
+                      <span class="jump-banner-text" id="jump-banner-text">DIRECT → /c/--</span>
+                    </div>
+                  </div>
+                  <div class="win-taskbar" style="width:1060px;height:40px;">
+                    <div class="tb-center">
+                      <span class="tb-icon">⊞</span>
+                      <span class="tb-icon active">AG</span>
+                      <span class="tb-icon">⌘</span>
+                    </div>
+                    <span class="tb-clock">01:45</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Telemetry & Gesture Hint Bar -->
+          <div class="stage-telemetry">
+            <div class="tele-pills">
+              <span class="tele-pill" id="tele-phase-pill">PHASE: <strong id="tele-phase">IDLE</strong></span>
+              <span class="tele-pill">VIEW: <strong id="tele-view">EXPANDED</strong></span>
+              <span class="tele-pill">DOCK: <strong id="tele-dock">R · Y:124</strong></span>
+              <span class="tele-pill">STYLE: <strong id="tele-style">A · MORPH</strong></span>
+            </div>
+            <div class="tele-hint" id="tele-hint">单击滑块展开 · 拖曳换边 · Esc / 右键取消 · 快捷键 1/2/3 切样式</div>
+          </div>
+        </div>
+        <p class="mobile-hint">提示：窄屏下画面已自动等比缩放，建议在桌面端拖曳滑块以获得完整体验，或点击「▶ 自动演示」观看动效流程。</p>
+      </div>
+    </section>
+
+    <!-- Three Native Drag Styles -->
+    <section id="drag-styles" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">STAGE-B DETACHED CARRIERS · 原生均已实现，托盘右键可切换</div>
+          <div class="section-head-row">
+            <h2 class="section-title">三套两段式拖曳吸附样式</h2>
+            <p class="section-note">点击任意卡片即可在上方模拟桌面切换对应载具样式并体验拖曳。</p>
+          </div>
+        </div>
+
+        <div class="styles-grid">
+          <button type="button" class="ak-module-card active" data-style-card="morph">
+            <div class="mod-bg-wipe" aria-hidden="true"></div>
+            <div class="mod-head">
+              <span class="mod-code">STYLE A · MORPH-HULL</span>
+              <span class="mod-tag">默认</span>
+            </div>
+            <div class="mod-title">真态换向舱 + 悬臂遥测吊舱</div>
+            <p class="mod-body">1:1 真实滑块随目标边 90° 换向，贴边面带 3 颗对齐卡齿与机械接收槽啮合；内侧经折线连杆悬挂 0° 水平锁定的小屏遥测吊舱。</p>
+            <div class="mod-foot">
+              <span>D2D 矩形 / 多边形 / 折线</span>
+              <span class="mod-arrow" aria-hidden="true">↗</span>
+            </div>
+          </button>
+
+          <button type="button" class="ak-module-card" data-style-card="platen">
+            <div class="mod-bg-wipe" aria-hidden="true"></div>
+            <div class="mod-head">
+              <span class="mod-code">STYLE B · GYRO-PLATEN</span>
+              <span class="mod-tag">可选</span>
+            </div>
+            <div class="mod-title">八角陀螺仪核心 + 90° 环轨靴</div>
+            <p class="mod-body">中心为对称八角核心与小屏缩略图，外围磁吸压板沿 90° 环轨绕行至目标屏边，接近边缘时双活塞自动伸出锁定。</p>
+            <div class="mod-foot">
+              <span>D2D 八边形 / 旋转矩阵</span>
+              <span class="mod-arrow" aria-hidden="true">↗</span>
+            </div>
+          </button>
+
+          <button type="button" class="ak-module-card" data-style-card="beacon">
+            <div class="mod-bg-wipe" aria-hidden="true"></div>
+            <div class="mod-head">
+              <span class="mod-code">STYLE C · VECTOR-BEACON</span>
+              <span class="mod-tag">可选</span>
+            </div>
+            <div class="mod-title">360° 矢量信标 + 边缘实景预停靠</div>
+            <p class="mod-body">光标处为速度向量驱动的掠翼信标与水平仪表舱；目标屏边直接提前渲染 1:1 实景滑块阻尼滑行，松手无缝接管。</p>
+            <div class="mod-foot">
+              <span>复用 Standby 原生绘制管线</span>
+              <span class="mod-arrow" aria-hidden="true">↗</span>
+            </div>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section id="features" class="section section--tinted">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">ARCHITECTURE &amp; CAPABILITIES</div>
+          <h2 class="section-title">核心工程特性</h2>
+        </div>
+
+        <div class="features-grid">
+          <article class="feat-card">
+            <span class="feat-stripe" aria-hidden="true"></span>
+            <div class="feat-code">01 // NATIVE RENDER</div>
+            <h3 class="feat-title">Win32 + Direct2D 原生渲染</h3>
+            <p class="feat-body">不依赖 Electron 或 WebView 运行时，Release 单文件约 1.9 MB；Per-Monitor V2 感知系统 DPI 缩放，含待机 / Peek 外框周期脉冲与顶边防误触延迟，动画收敛后立即停用定时器。</p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-stripe is-blue" aria-hidden="true"></span>
+            <div class="feat-code">02 // ZERO-KEY UIA JUMP</div>
+            <h3 class="feat-title">四级无键盘对话直达与自动滚底</h3>
+            <p class="feat-body">零 <code>SendInput</code> 按键模拟、零剪贴板占用：一级精确点击 <code>/c/&lt;id&gt;</code>（含冷启动重试），折叠分组与折叠左侧栏 RAII 临时展开还原，二级搜索面板 <code>ValuePattern</code> 25ms 高频轮询兜底，跳转后自动滚至对话底部。</p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-stripe is-green" aria-hidden="true"></span>
+            <div class="feat-code">03 // READ-STATE SYNC</div>
+            <h3 class="feat-title">已读 / 未读自动双向同步</h3>
+            <p class="feat-body">只读反查本地 <code>annotations/&lt;id&gt;.pbtxt</code> 查看时间，在客户端打开对话后自动标为已读；手动标回未读会记录保护水位，不被同步立刻覆盖。</p>
+          </article>
+
+          <article class="feat-card">
+            <span class="feat-stripe is-orange" aria-hidden="true"></span>
+            <div class="feat-code">04 // DPI &amp; OFFLINE</div>
+            <h3 class="feat-title">显示环境自适应与 100% 离线只读</h3>
+            <p class="feat-body">响应 <code>WM_DISPLAYCHANGE</code> 与显示缩放变化自动重算停靠位置；将 <code>wpndatabase.db</code> 三文件快照到临时目录只读查询，绝不干扰系统通知服务。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Origin, Privacy & Quick Start -->
+    <section id="quickstart" class="section">
+      <div class="container qs-grid">
+        <div class="qs-copy">
+          <div class="section-kicker">ORIGIN &amp; PRIVACY</div>
+          <h2 class="section-title">缘起与隐私承诺</h2>
+          <p class="qs-p">
+            Windows 原生 Toast 弹窗几秒后就会消失。写这个工具最初是因为切出去打《明日方舟》卫戍协议时错过了 Antigravity 的授权确认提示；
+            于是用 Rust 写了一个常驻屏幕边缘的轻侧边栏，待审批亮起黄黑警戒态，一目了然且一键直达。
+          </p>
+          <ul class="qs-list">
+            <li><strong>零联网请求</strong>：100% 离线运行，不收集任何遥测或会话内容。</li>
+            <li><strong>只读本地源</strong>：仅只读快照 <code>wpndatabase.db</code> 与 Antigravity 本地元数据。</li>
+            <li><strong>便携式持久化</strong>：配置与历史以原子写入保存在程序同级目录（源码构建时为项目根目录）。</li>
+          </ul>
+        </div>
+
+        <div class="terminal-card">
+          <div class="term-head">
+            <span class="term-title">BUILD // WINDOWS 10·11 X64 · RUST MSVC</span>
+            <button type="button" class="term-copy-btn" id="btn-copy-cmds">复制命令</button>
+          </div>
+          <pre class="term-code" id="build-cmds"><code># 运行单元测试
+cargo test
+
+# 编译 Release 单文件（target\release\agy-notif-bar.exe）
+cargo build --release
+
+# 校验通知库抓取与环境状态
+.\target\release\agy-notif-bar.exe --check
+
+# 实测无键盘 UIA 跳转命中层级与耗时
+.\target\release\agy-notif-bar.exe --jump-test</code></pre>
+          <div class="term-foot">
+            <span>MIT License</span>
+            <a href="https://github.com/zaiziw/Primitive-Antigravity-Toast-Service" target="_blank" rel="noopener noreferrer">zaiziw/Primitive-Antigravity-Toast-Service ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <div class="footer-brand">PATS // Primitive Antigravity Toast Service</div>
+        <div class="footer-sub">界面风格参考《明日方舟》与 AK/UI · 基于 windows-rs / rusqlite / quick-xml 构建</div>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/zaiziw/Primitive-Antigravity-Toast-Service" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        <a href="https://ak-ui.yyj.moe/" target="_blank" rel="noopener noreferrer">AK/UI 规范</a>
+        <a href="https://github.com/zaiziw/Primitive-Antigravity-Toast-Service/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- =====================================================================
+   *  SHARED STAGE-A DRAG OVERLAYS (reparented into active .desktop-work)
+   * ===================================================================== -->
+  <div class="drag-rail" id="drag-rail">
+    <div class="drag-rail-wake" id="drag-rail-wake"></div>
+    <div class="drag-rail-active" id="drag-rail-active"></div>
+    <div class="drag-rail-notch" id="notch-25"></div>
+    <div class="drag-rail-notch" id="notch-50"></div>
+    <div class="drag-rail-notch" id="notch-75"></div>
+  </div>
+
+  <div class="tension-bridge" id="tension-bridge">
+    <i></i><i></i>
+  </div>
+
+  <div class="clamp-stop" id="clamp-stop">
+    <div class="clamp-stop-bar" id="clamp-stop-bar"></div>
+    <span class="clamp-stop-lbl">MAX</span>
+  </div>
+
+  <div class="coord-tag" id="coord-tag">
+    <span id="coord-tag-text">DOCK:R · Y:124</span>
+    <span class="snap-badge" id="coord-snap-badge"></span>
+  </div>
+
+  <!-- =====================================================================
+   *  SHARED STAGE-B EDGE PREVIEW (reparented into target .desktop-work)
+   * ===================================================================== -->
+  <div id="edge-preview" data-concept="morph" data-dock="right" data-prox="false" data-tone="caution">
+    <!-- Style A: 1:1 Recessed Mechanical Receiver Socket -->
+    <div class="ep-socket">
+      <div class="ep-socket-rail"><i></i><i></i><i></i></div>
+      <span id="ep-socket-txt">SLOT:R<br>▸<br>164</span>
+    </div>
+
+    <!-- Style B: Magnetic Caliper Guide Bed -->
+    <div class="ep-caliper">
+      <div class="ep-caliper-rail"></div>
+      <div class="ep-jaw j1"></div>
+      <div class="ep-jaw j2"></div>
+      <span id="ep-caliper-txt">DOCK:R<br>▸<br>164</span>
+    </div>
+
+    <!-- Style C: Live Solid Pre-Docked Standby Slider -->
+    <div class="ep-live-wrap">
+      <div class="ep-live-ruler">
+        <div class="ep-live-wake" id="ep-live-wake"></div>
+      </div>
+      <div class="edge-live-slider" id="edge-live-slider" data-dock="right" data-tone="caution">
+        <div class="sb-v">
+          <div class="sb-v-rail"></div>
+          <div class="sb-v-hz hazard-yellow" id="ep-sb-v-hz"></div>
+          <div class="sb-v-bay">
+            <span class="sig-dot"></span>
+            <span class="sb-v-count" id="ep-sb-v-count">02</span>
+          </div>
+          <div class="sb-v-tag">
+            <span class="sb-v-code" id="ep-sb-v-code">CAU</span>
+            <span class="sb-chev" id="ep-sb-v-chev">‹</span>
+          </div>
+        </div>
+        <div class="sb-h">
+          <div class="sb-h-rail"></div>
+          <div class="sb-h-main">
+            <span class="sig-dot"></span>
+            <span class="sb-h-label" id="ep-sb-h-label">CAUTION // 待审批</span>
+          </div>
+          <div class="sb-h-bay">
+            <span class="sb-h-count" id="ep-sb-h-count">02</span>
+            <span class="sb-chev" id="ep-sb-h-chev">▾</span>
+            <div class="sb-h-hz hazard-yellow" id="ep-sb-h-hz"></div>
+          </div>
+        </div>
+      </div>
+      <div class="ep-live-tab" id="ep-live-tab">PRE-DOCK · Y:164</div>
+    </div>
+
+    <div class="lock-reticles" id="edge-reticles">
+      <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+   *  UNIFIED 4-STATE DOCKED AK/UI SHELL (reparented into active .desktop-work)
+   * ===================================================================== -->
+  <div id="ak-shell" data-dock="right" data-state="expanded" data-tone="caution">
+    <div id="ak-outline-pulse" aria-hidden="true"></div>
+    <div id="ak-shell-border"></div>
+    <div id="ak-shell-body">
+      <!-- STATE 1: SILENT -->
+      <div class="state-view view-silent" id="view-silent" title="悬停唤醒 · 拖动换边">
+        <div class="silent-spine"></div>
+        <div class="silent-ticks"><i></i><i></i><i></i></div>
+        <div class="silent-dwell-bar" id="silent-dwell-bar"></div>
+      </div>
+
+      <!-- STATE 2: STANDBY -->
+      <div class="state-view view-standby" id="view-standby" role="button" tabindex="0" title="单击展开面板 · 拖曳换边">
+        <div class="sb-v" id="standby-v">
+          <div class="sb-v-rail"></div>
+          <div class="sb-v-hz hazard-yellow" id="sb-v-hz"></div>
+          <div class="sb-v-bay">
+            <span class="sig-dot pulse" id="sb-v-dot"></span>
+            <span class="sb-v-count" id="sb-v-count">02</span>
+          </div>
+          <div class="sb-v-tag">
+            <span class="sb-v-code" id="sb-v-code">CAU</span>
+            <div class="micro-grip"><i></i><i></i><i></i></div>
+            <span class="sb-chev" id="sb-v-chev">‹</span>
+          </div>
+        </div>
+        <div class="sb-h" id="standby-h" style="display:none;">
+          <div class="sb-h-rail"></div>
+          <div class="sb-h-main">
+            <div class="micro-grip"><i></i><i></i><i></i></div>
+            <span class="sig-dot pulse" id="sb-h-dot"></span>
+            <span class="sb-h-label" id="sb-h-label">CAUTION // 待审批</span>
+          </div>
+          <div class="sb-h-bay">
+            <span class="sb-h-count" id="sb-h-count">02</span>
+            <span class="sb-chev" id="sb-h-chev">▾</span>
+            <div class="sb-h-hz hazard-yellow" id="sb-h-hz"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- STATE 3: PEEK BANNER -->
+      <div class="state-view view-peek" id="view-peek">
+        <div class="peek-rail"></div>
+        <div class="peek-meta">
+          <span class="sig-dot pulse" id="peek-dot"></span>
+          <span class="peek-code" id="peek-code">CAUTION // 待审批</span>
+          <span class="peek-time" id="peek-time">刚刚</span>
+          <div class="peek-ctrl-bay">
+            <button type="button" class="peek-timer-close" id="peek-close-btn" title="关闭并忽略">
+              <span class="peek-tc-status">
+                <span class="peek-tc-timer" id="peek-timer-pill">6.0s</span>
+                <span class="peek-tc-sep" aria-hidden="true">·</span>
+                <span class="peek-tc-x" aria-hidden="true">×</span>
+              </span>
+              <span class="peek-tc-hover" aria-hidden="true">× 关闭</span>
+            </button>
+            <div class="peek-hazard hazard-yellow" id="peek-hazard"></div>
+          </div>
+        </div>
+        <div class="peek-body" id="peek-body" title="点击直达对应对话并标为已读">
+          <div class="peek-body-content">
+            <div class="peek-title" id="peek-title">--</div>
+            <div class="peek-text" id="peek-text">--</div>
+            <div class="mini-reticles"><i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i></div>
+          </div>
+          <span class="peek-jump-hint">↵ 直达</span>
+          <div class="sheen-layer" id="peek-sheen"></div>
+        </div>
+        <div class="peek-actions">
+          <button type="button" class="peek-action-btn" id="peek-read-btn">✓ 已读</button>
+          <button type="button" class="peek-action-btn expand" id="peek-expand-btn">展开全部 (4) ▸</button>
+          <div class="jump-ribbon" id="peek-ribbon">↵ DIRECT // 正在跳转</div>
+        </div>
+        <div class="peek-progress-track">
+          <div class="peek-progress-fill" id="peek-progress-fill"></div>
+        </div>
+      </div>
+
+      <!-- STATE 4: EXPANDED UNIFIED PANEL -->
+      <div class="state-view view-expanded" id="view-expanded">
+        <div class="exp-header" id="exp-header" role="button" tabindex="0" aria-label="点击收起通知面板" title="点击整栏收起贴边">
+          <div class="exp-header-rail"></div>
+          <div class="exp-header-title-wrap">
+            <div class="exp-kicker">
+              <span class="exp-kicker-left">
+                <span class="sig-dot pulse" id="exp-dot"></span>
+                <span>PATS // NOTIF</span>
+              </span>
+              <span class="exp-collapse-cue">
+                <span class="exp-cue-text">收起</span>
+                <span class="exp-cue-arrow" id="exp-collapse-arrow">›</span>
+              </span>
+            </div>
+            <div class="exp-title">反重力通知</div>
+          </div>
+          <div class="exp-bay">
+            <div class="exp-bay-metric">
+              <span class="exp-bay-num" id="exp-bay-num">02</span>
+              <span class="exp-bay-label" id="exp-bay-label">CAUTION</span>
+            </div>
+            <div class="exp-bay-hazard hazard-yellow" id="exp-bay-hazard"></div>
+          </div>
+          <div class="exp-header-hover-bar" aria-hidden="true"></div>
+        </div>
+
+        <div class="exp-list-wrap">
+          <div class="exp-watermark" aria-hidden="true">PATS</div>
+          <div class="exp-list" id="exp-list"></div>
+        </div>
+
+        <div class="exp-toolbar">
+          <button type="button" class="ak-btn-chamfer is-on" id="btn-auto-jump" title="点击卡片时模拟自动直达对应对话">
+            <span class="ak-btn-chamfer-inner"><span>自动跳转</span></span>
+          </button>
+          <button type="button" class="ak-btn-chamfer is-on" id="btn-peek-autohide" title="开启：Peek 倒计时收回；关闭：Peek 常驻 PIN">
+            <span class="ak-btn-chamfer-inner"><span>自动隐藏</span></span>
+          </button>
+          <button type="button" class="ak-btn-chamfer" id="btn-mark-all-read">
+            <span class="ak-btn-chamfer-inner"><span>全部已读</span></span>
+          </button>
+          <button type="button" class="ak-btn-chamfer push-end" id="btn-clear-all">
+            <span class="ak-btn-chamfer-inner"><span>清空</span></span>
+          </button>
+        </div>
+
+        <div class="exp-footer">
+          <span class="footer-live"><i class="footer-led"></i>WPN // LIVE</span>
+          <span id="exp-footer-meta">SYNC OK · DOCK:R</span>
+        </div>
+      </div>
+
+      <!-- Diagonal Shutter Stage & Signal Wipe -->
+      <div class="ak-shutter-stage" id="ak-shutter-stage" aria-hidden="true">
+        <div class="ak-shutter" id="ak-shutter"></div>
+      </div>
+      <div class="ak-signal-wipe" id="ak-signal-wipe"></div>
+    </div>
+
+    <div class="exp-anchor-tick" id="exp-anchor-tick" title="持久化的滑块停靠锚点"></div>
+    <div id="ak-calib-reticles" class="lock-reticles" aria-hidden="true">
+      <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+   *  STAGE-B FLOATING CARRIER (fixed viewport coordinates, scaled by stageScale)
+   * ===================================================================== -->
+  <div id="carrier-hwnd" data-concept="morph" data-tone="caution" aria-hidden="true">
+    <div id="carrier-speedlines">
+      <i class="sl-1"></i><i class="sl-2"></i><i class="sl-3"></i>
+    </div>
+
+    <!-- STYLE A: MORPH-HULL -->
+    <div class="concept-stage" id="stage-morph">
+      <div class="morph-ghost" id="morph-g2" data-dock="right"></div>
+      <div class="morph-ghost" id="morph-g1" data-dock="right"></div>
+
+      <svg class="morph-svg" viewBox="0 0 248 216">
+        <polyline id="morph-strut-line" fill="none" stroke="#111315" stroke-width="1.5" points="124,108 124,108" />
+        <rect id="morph-joint-hull" x="122" y="106" width="5" height="5" fill="#FFD802" stroke="#111315" stroke-width="1" />
+        <rect id="morph-joint-pod" x="122" y="106" width="5" height="5" fill="#FFD802" stroke="#111315" stroke-width="1" />
+      </svg>
+
+      <div id="morph-hull" data-dock="right">
+        <div class="morph-teeth"><i></i><i></i><i></i></div>
+        <div class="morph-hull-outer">
+          <div class="morph-hull-inner">
+            <div class="morph-rail"></div>
+            <div class="morph-hz hazard-yellow" id="morph-hz"></div>
+            <div class="morph-bay">
+              <span class="morph-dot"></span>
+              <span id="morph-count">02</span>
+            </div>
+            <div class="morph-tag">
+              <span id="morph-code">CAU</span>
+              <span id="morph-chev">▸</span>
+            </div>
+            <div class="car-sheen" id="morph-sheen"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="morph-pod">
+        <div class="morph-pod-in">
+          <div class="morph-pod-map">
+            <div class="mini-mon-box mini-sz-pod" id="mini-morph">
+              <div class="mini-single-wrap">
+                <div class="mini-scr is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+                <div class="mini-stand"></div>
+              </div>
+            </div>
+          </div>
+          <div class="morph-pod-data">
+            <div class="pod-row-top" id="morph-pod-top">DOCK · MATE</div>
+            <div class="pod-row-bot">
+              <span class="dir-chip" id="morph-pod-dir">R</span>
+              <span id="morph-pod-pos">Y:164</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- STYLE B: GYRO-PLATEN -->
+    <div class="concept-stage" id="stage-platen">
+      <div class="oct-ring"></div>
+      <div class="oct-ghost" id="oct-g2"></div>
+      <div class="oct-ghost" id="oct-g1"></div>
+
+      <div id="oct-core">
+        <div class="oct-core-in">
+          <div class="oct-upper">
+            <span class="oct-led"></span>
+            <div class="mini-mon-box mini-sz-oct" id="mini-platen">
+              <div class="mini-single-wrap">
+                <div class="mini-scr is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+                <div class="mini-stand"></div>
+              </div>
+            </div>
+          </div>
+          <div class="oct-divider"></div>
+          <div class="oct-lower">
+            <div class="oct-top-txt" id="oct-top-txt">TARGET ▸ DOCK:R</div>
+            <div class="oct-bot-txt" id="oct-bot-txt">Y : 164</div>
+          </div>
+          <div class="car-sheen" id="platen-sheen"></div>
+        </div>
+      </div>
+
+      <div id="platen-orbit">
+        <div class="platen-strut s1" id="platen-s1"></div>
+        <div class="platen-strut s2" id="platen-s2"></div>
+        <div id="platen-shoe">
+          <div class="platen-hz hazard-yellow" id="platen-hz-top"></div>
+          <div class="platen-mid"><i></i><i></i><i></i></div>
+          <div class="platen-hz hazard-yellow" id="platen-hz-bot"></div>
+          <div class="platen-face"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- STYLE C: VECTOR-BEACON -->
+    <div class="concept-stage" id="stage-beacon">
+      <svg class="beacon-svg" viewBox="-102 -86 204 172">
+        <g id="beacon-ghost-2" opacity="0">
+          <polygon points="-58,-18 -96,-34 -74,-4" fill="none" stroke="#FFD802" stroke-width="1.2" />
+          <polygon points="-58,18 -96,34 -74,4" fill="none" stroke="#FFD802" stroke-width="1.2" />
+        </g>
+        <g id="beacon-ghost-1" opacity="0">
+          <polygon points="-58,-18 -90,-30 -72,-4" fill="#FFD802" stroke="#111315" stroke-width="1" />
+          <polygon points="-58,18 -90,30 -72,4" fill="#FFD802" stroke="#111315" stroke-width="1" />
+        </g>
+        <g id="beacon-flight-group" opacity="0">
+          <polygon id="beacon-fin-top" points="-56,-16 -86,-28 -68,-4" fill="#1D2126" stroke="#FFD802" stroke-width="1.5" />
+          <polygon id="beacon-fin-bot" points="-56,16 -86,28 -68,4" fill="#1D2126" stroke="#FFD802" stroke-width="1.5" />
+          <polygon id="beacon-nose" points="70,-9 86,0 70,9 75,0" fill="#FFD802" stroke="#111315" stroke-width="1.2" />
+        </g>
+        <g id="beacon-homing-group" opacity="0">
+          <polygon points="-5,-7 7,0 -5,7 -1,0" fill="#FFD802" stroke="#111315" stroke-width="1.1" />
+          <polygon points="-13,-5 -4,0 -13,5 -10,0" fill="#1D2126" stroke="#FFD802" stroke-width="1" />
+        </g>
+      </svg>
+
+      <div id="beacon-console">
+        <div class="beacon-in">
+          <div class="beacon-map">
+            <div class="mini-mon-box mini-sz-con" id="mini-beacon">
+              <div class="mini-single-wrap">
+                <div class="mini-scr is-target"><i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i><span class="mini-thumb"></span></div>
+                <div class="mini-stand"></div>
+              </div>
+            </div>
+          </div>
+          <div class="beacon-data">
+            <div class="beacon-text">
+              <div class="beacon-top" id="beacon-top-txt">BEACON · LINK</div>
+              <div class="beacon-bot">
+                <span class="dir-chip" id="beacon-dir-chip">R</span>
+                <span id="beacon-pos-txt">Y:164</span>
+              </div>
+            </div>
+            <div class="beacon-hz hazard-yellow" id="beacon-hz"></div>
+          </div>
+          <div class="car-sheen" id="beacon-sheen"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,3256 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-reduced-motion="false">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>agy-notif-bar · 拖动吸附原型 (PATS)</title>
+<style>
+  :root {
+    --ak-canvas: #E9EBE7;
+    --ak-paper: #F3F4EF;
+    --ak-paper-bright: #F6F7F3;
+    --ak-paper-caution: #FFF9DC;
+    --ak-recessed: #E1E4DF;
+    --ak-graphite: #1D2126;
+    --ak-ink: #111315;
+    --ak-outline: #262C33;
+    --ak-outline-caution: #B58E00;
+    --ak-hairline: #AEB4AF;
+    --ak-hairline-soft: #C3C8C3;
+    --ak-grid-line: rgba(17, 19, 21, 0.068);
+
+    --ak-text: #171A1D;
+    --ak-body: #41494E;
+    --ak-meta: #525B61;
+
+    --ak-yellow: #FFD802;
+    --ak-yellow-border: #B89000;
+    --ak-yellow-text: #7A6300;
+    --ak-blue: #0098DC;
+    --ak-blue-paper: #0073A1;
+    --ak-blue-bright: #22BBFF;
+    --ak-orange: #F6540E;
+    --ak-green: #3DB870;
+    --ak-gray: #8C949A;
+
+    --ak-font-command: "Noto Serif SC", "Source Han Serif SC", "Microsoft YaHei UI", serif;
+    --ak-font-sans: "Microsoft YaHei UI", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+    --ak-font-mono: "Consolas", "Cascadia Mono", "SFMono-Regular", monospace;
+
+    --ease-op: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+    --ease-emph: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+    --stage-scale: 1;
+    --motion-scale: 1;
+
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --shell-outline: var(--ak-outline-caution);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #14171A;
+    color: #E8ECEF;
+    font-family: var(--ak-font-sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  html[data-reduced-motion="true"] * {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  /* =====================================================================
+   *  Top Control Bench
+   * ===================================================================== */
+  .bench-header {
+    background: #1A1E22;
+    border-bottom: 1px solid #30373E;
+    padding: 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    position: sticky;
+    top: 0;
+    z-index: 300;
+  }
+
+  .bench-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+
+  .bench-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 4px;
+  }
+
+  .bench-badge {
+    background: var(--ak-yellow);
+    color: var(--ak-ink);
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    padding: 3px 9px 3px 7px;
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+    white-space: nowrap;
+  }
+
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #121518;
+    border: 1px solid #2C333A;
+    padding: 2px;
+  }
+
+  .ctrl-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: #20252A;
+    color: #C7CFD6;
+    font-family: var(--ak-font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    cursor: pointer;
+    line-height: 1.3;
+    white-space: nowrap;
+    transition: background 120ms var(--ease-standard), color 120ms var(--ease-standard);
+  }
+  .ctrl-btn:hover { background: #2B3239; color: #FFFFFF; }
+  .ctrl-btn.active { background: var(--ak-yellow); color: var(--ak-ink); font-weight: 700; }
+  .ctrl-btn.active-blue { background: var(--ak-blue); color: #FFFFFF; font-weight: 700; }
+  .ctrl-btn.active-gray { background: #5B646C; color: #FFFFFF; font-weight: 700; }
+
+  .ctrl-select {
+    background: #20252A;
+    color: #E8ECEF;
+    border: 1px solid #384048;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    padding: 2px 5px;
+    cursor: pointer;
+  }
+
+  .telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    padding-top: 5px;
+    border-top: 1px solid #262C32;
+    font-family: var(--ak-font-mono);
+    font-size: 11px;
+    color: #A5B0B9;
+    font-variant-numeric: tabular-nums;
+  }
+  .telemetry-strip strong { color: #F3F4EF; }
+  .tele-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 6px;
+    background: #121518;
+    border: 1px solid #2D353C;
+  }
+  .tele-pill.is-rail { border-color: rgba(0, 152, 220, 0.7); color: #5CD0FF; }
+  .tele-pill.is-detached { border-color: rgba(255, 216, 2, 0.75); color: #FFD802; }
+  .tele-hint { margin-left: auto; color: #7FD4F8; white-space: nowrap; }
+
+  /* =====================================================================
+   *  Stage Wrapper & Monitor Frames
+   * ===================================================================== */
+  .stage-viewport {
+    padding: 12px 16px 24px;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+
+  .stage-scaler {
+    transform-origin: top center;
+    transform: scale(var(--stage-scale));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .seam-indicator {
+    width: 1112px;
+    height: 22px;
+    background:
+      repeating-linear-gradient(-45deg, rgba(255, 216, 2, 0.14) 0 6px, transparent 6px 12px),
+      #1C2126;
+    border: 1px solid #39424B;
+    border-bottom: 2px dashed rgba(255, 216, 2, 0.7);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: #D2DAE1;
+    user-select: none;
+  }
+  .seam-indicator.dual-seam {
+    height: 10px;
+    border-top: 2px dashed rgba(255, 216, 2, 0.7);
+    border-bottom: 2px dashed rgba(255, 216, 2, 0.7);
+    justify-content: center;
+    font-size: 8.5px;
+    color: var(--ak-yellow);
+    letter-spacing: 0.08em;
+  }
+
+  .monitor-frame {
+    width: 1112px;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid #3C4650;
+    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
+    user-select: none;
+  }
+  .monitor-frame.single { border-top: none; }
+
+  .desktop-work {
+    width: 1112px;
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 18% 24%, rgba(0, 122, 168, 0.22), transparent 45%),
+      radial-gradient(circle at 82% 70%, rgba(36, 48, 60, 0.55), transparent 52%),
+      linear-gradient(135deg, #1E252D 0%, #151A20 55%, #11151A 100%);
+  }
+  .desktop-work::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 48px 48px;
+    pointer-events: none;
+  }
+
+  .stage-scaler[data-bg="light"] .desktop-work {
+    background: linear-gradient(180deg, #F5F6F4 0%, #ECEEEA 100%);
+  }
+  .stage-scaler[data-bg="light"] .desktop-work::before {
+    background-image:
+      linear-gradient(rgba(17, 19, 21, 0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(17, 19, 21, 0.04) 1px, transparent 1px);
+  }
+
+  .mon-tag {
+    position: absolute;
+    left: 14px;
+    top: 10px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: rgba(232, 236, 239, 0.48);
+    background: rgba(17, 19, 21, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 2px 7px;
+    pointer-events: none;
+  }
+  .stage-scaler[data-bg="light"] .mon-tag {
+    color: rgba(23, 26, 29, 0.56);
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(17, 19, 21, 0.12);
+  }
+
+  .mock-win {
+    position: absolute;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(16, 20, 24, 0.42);
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+  }
+  .stage-scaler[data-bg="light"] .mock-win {
+    border-color: rgba(17, 19, 21, 0.12);
+    background: rgba(255, 255, 255, 0.78);
+  }
+  .mock-win-bar {
+    height: 24px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    color: rgba(232, 236, 239, 0.46);
+  }
+  .stage-scaler[data-bg="light"] .mock-win-bar {
+    border-bottom-color: rgba(17, 19, 21, 0.08);
+    color: rgba(23, 26, 29, 0.5);
+  }
+  .mock-win-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: rgba(232, 236, 239, 0.25);
+  }
+  .stage-scaler[data-bg="light"] .mock-win-body { color: rgba(23, 26, 29, 0.24); }
+  .mock-line { height: 7px; background: currentColor; }
+
+  .win-taskbar {
+    width: 1112px;
+    background: rgba(22, 26, 30, 0.94);
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    font-family: var(--ak-font-mono);
+    font-size: 10px;
+    color: #C7CFD6;
+  }
+  .tb-center { display: flex; gap: 8px; margin: 0 auto; padding-left: 72px; }
+  .tb-icon {
+    width: 24px; height: 24px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 10px;
+  }
+  .tb-icon.active { border-bottom: 2px solid var(--ak-blue); }
+
+  /* =====================================================================
+   *  Hazard Stripe Pattern Helpers
+   * ===================================================================== */
+  .hazard-caution { background: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 4px, var(--ak-ink) 4px 8px); }
+  .hazard-unread  { background: repeating-linear-gradient(-45deg, var(--ak-blue) 0 4px, #1B2229 4px 8px); }
+  .hazard-standby { background: repeating-linear-gradient(-45deg, #8B9398 0 4px, #242A30 4px 8px); }
+
+  .sig-dot {
+    width: 6px; height: 6px;
+    display: inline-block;
+    flex-shrink: 0;
+    background: var(--shell-signal);
+  }
+
+  /* =====================================================================
+   *  AK/UI Docked Shell
+   * ===================================================================== */
+  #ak-shell {
+    position: absolute;
+    z-index: 60;
+    --sh-off: 4px;
+    touch-action: none;
+    user-select: none;
+    transition:
+      opacity calc(90ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  #ak-shell.is-settling {
+    transition:
+      left calc(180ms * var(--motion-scale)) var(--ease-op),
+      top calc(180ms * var(--motion-scale)) var(--ease-op),
+      right calc(180ms * var(--motion-scale)) var(--ease-op),
+      bottom calc(180ms * var(--motion-scale)) var(--ease-op),
+      opacity calc(120ms * var(--motion-scale)) var(--ease-standard);
+  }
+
+  #ak-shell[data-tone="caution"] {
+    --shell-signal: var(--ak-yellow);
+    --shell-signal-text: var(--ak-yellow-text);
+    --shell-outline: var(--ak-outline-caution);
+  }
+  #ak-shell[data-tone="unread"] {
+    --shell-signal: var(--ak-blue);
+    --shell-signal-text: var(--ak-blue-paper);
+    --shell-outline: var(--ak-outline);
+  }
+  #ak-shell[data-tone="standby"] {
+    --shell-signal: var(--ak-gray);
+    --shell-signal-text: #525B61;
+    --shell-outline: var(--ak-outline);
+  }
+
+  #ak-shell.is-dragging {
+    --sh-off: 6px;
+    --shell-outline: #111315 !important;
+  }
+
+  #ak-shell.is-detached-hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #ak-shell::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    background: rgba(17, 19, 21, 0.28);
+    clip-path: var(--shell-clip);
+  }
+  .stage-scaler[data-bg="light"] #ak-shell::before { background: rgba(17, 19, 21, 0.18); }
+
+  /* Right / Left / Top / Bottom chamfer rules */
+  #ak-shell[data-dock="right"] {
+    --shell-clip: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
+    --shell-clip-inner: polygon(12.8px 0, 100% 0, 100% 100%, 0 100%, 0 12.8px);
+  }
+  #ak-shell[data-dock="right"]::before {
+    top: var(--sh-off); bottom: calc(var(--sh-off) * -1); left: calc(var(--sh-off) * -1); right: 0;
+  }
+
+  #ak-shell[data-dock="left"] {
+    --shell-clip: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, calc(100% - 12.8px) 0, 100% 12.8px, 100% 100%, 0 100%);
+  }
+  #ak-shell[data-dock="left"]::before {
+    top: var(--sh-off); bottom: calc(var(--sh-off) * -1); left: 0; right: calc(var(--sh-off) * -1);
+  }
+
+  #ak-shell[data-dock="top"] {
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 12.8px 100%, 0 calc(100% - 12.8px));
+  }
+  #ak-shell[data-dock="top"]::before {
+    top: 0; bottom: calc(var(--sh-off) * -1); left: calc(var(--sh-off) * -0.85); right: calc(var(--sh-off) * 0.85);
+  }
+
+  #ak-shell[data-dock="bottom"] {
+    --shell-clip: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
+    --shell-clip-inner: polygon(12.8px 0, 100% 0, 100% 100%, 0 100%, 0 12.8px);
+  }
+  #ak-shell[data-dock="bottom"]::before {
+    top: calc(var(--sh-off) * -1); bottom: 0; left: calc(var(--sh-off) * -0.85); right: calc(var(--sh-off) * 0.85);
+  }
+
+  #ak-shell[data-state="silent"] {
+    --sh-off: 2px;
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  }
+
+  #ak-shell[data-dock="right"][data-state="standby"] {
+    --shell-clip: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    --shell-clip-inner: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px);
+  }
+  #ak-shell[data-dock="left"][data-state="standby"] {
+    --shell-clip: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+    --shell-clip-inner: polygon(0 0, calc(100% - 6.8px) 0, 100% 6.8px, 100% 100%, 0 100%);
+  }
+  #ak-shell[data-dock="top"][data-state="standby"] {
+    --shell-clip: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    --shell-clip-inner: polygon(0 0, 100% 0, 100% 100%, 6.8px 100%, 0 calc(100% - 6.8px));
+  }
+  #ak-shell[data-dock="bottom"][data-state="standby"] {
+    --shell-clip: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    --shell-clip-inner: polygon(6.8px 0, 100% 0, 100% 100%, 0 100%, 0 6.8px);
+  }
+
+  #ak-shell-border {
+    position: absolute;
+    inset: 0;
+    background: var(--shell-outline);
+    clip-path: var(--shell-clip);
+  }
+
+  #ak-shell-body {
+    position: absolute;
+    inset: 2px;
+    background: var(--ak-canvas);
+    clip-path: var(--shell-clip-inner);
+    overflow: hidden;
+  }
+  #ak-shell[data-dock="right"] #ak-shell-body { right: 0; }
+  #ak-shell[data-dock="left"] #ak-shell-body { left: 0; }
+  #ak-shell[data-dock="top"] #ak-shell-body { top: 0; }
+  #ak-shell[data-dock="bottom"] #ak-shell-body { bottom: 0; }
+
+  .state-view { position: absolute; inset: 0; display: none; }
+  #ak-shell[data-state="silent"] .view-silent { display: flex; }
+  #ak-shell[data-state="standby"] .view-standby { display: flex; }
+  #ak-shell[data-state="expanded"] .view-expanded { display: flex; }
+
+  /* Directional wake wipe on dock switch */
+  #ak-shell[data-dock="right"].play-drop-wipe #ak-shell-body { animation: wipe-r calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell[data-dock="left"].play-drop-wipe #ak-shell-body { animation: wipe-l calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell[data-dock="top"].play-drop-wipe #ak-shell-body { animation: wipe-t calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+  #ak-shell[data-dock="bottom"].play-drop-wipe #ak-shell-body { animation: wipe-b calc(180ms * var(--motion-scale)) var(--ease-op) both; }
+
+  @keyframes wipe-r { 0% { clip-path: inset(0 0 0 100%); } 100% { clip-path: inset(0); } }
+  @keyframes wipe-l { 0% { clip-path: inset(0 100% 0 0); } 100% { clip-path: inset(0); } }
+  @keyframes wipe-t { 0% { clip-path: inset(0 0 100% 0); } 100% { clip-path: inset(0); } }
+  @keyframes wipe-b { 0% { clip-path: inset(100% 0 0 0); } 100% { clip-path: inset(0); } }
+
+  /* Outset op-lock calibration reticles (holds steady after locking) */
+  .lock-reticles {
+    position: absolute;
+    inset: -6px;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(1.24);
+    z-index: 90;
+  }
+  .lock-reticles i {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    border: 0 solid var(--shell-signal);
+  }
+  .lock-reticles .tl { top: 0; left: 0; border-top-width: 2px; border-left-width: 2px; }
+  .lock-reticles .tr { top: 0; right: 0; border-top-width: 2px; border-right-width: 2px; }
+  .lock-reticles .bl { bottom: 0; left: 0; border-bottom-width: 2px; border-left-width: 2px; }
+  .lock-reticles .br { bottom: 0; right: 0; border-bottom-width: 2px; border-right-width: 2px; }
+
+  .lock-reticles.is-locked-steady {
+    opacity: 1;
+    transform: scale(1);
+    animation: op-lock-in calc(220ms * var(--motion-scale)) var(--ease-op) both;
+  }
+  .lock-reticles.is-pulse-once {
+    animation: op-lock-pulse calc(260ms * var(--motion-scale)) var(--ease-op) both;
+  }
+
+  @keyframes op-lock-in {
+    0% { opacity: 0; transform: scale(1.24); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  @keyframes op-lock-pulse {
+    0% { opacity: 0; transform: scale(1.22); }
+    45% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1); }
+  }
+
+  /* ---- SILENT ---- */
+  .view-silent {
+    background: var(--ak-paper);
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    position: relative;
+  }
+  .view-silent:active { cursor: grabbing; }
+  .silent-spine { position: absolute; background: var(--ak-graphite); }
+  #ak-shell[data-dock="right"] .silent-spine { top: 0; bottom: 0; right: 0; width: 3px; }
+  #ak-shell[data-dock="left"] .silent-spine { top: 0; bottom: 0; left: 0; width: 3px; }
+  #ak-shell[data-dock="top"] .silent-spine { top: 0; left: 0; right: 0; height: 3px; }
+  #ak-shell[data-dock="bottom"] .silent-spine { bottom: 0; left: 0; right: 0; height: 3px; }
+
+  .silent-ticks { display: flex; gap: 4px; }
+  .silent-ticks i { display: block; background: var(--ak-outline); opacity: 0.65; }
+  #ak-shell[data-dock="right"] .silent-ticks,
+  #ak-shell[data-dock="left"] .silent-ticks { flex-direction: column; }
+  #ak-shell[data-dock="right"] .silent-ticks i,
+  #ak-shell[data-dock="left"] .silent-ticks i { width: 2px; height: 7px; }
+  #ak-shell[data-dock="top"] .silent-ticks,
+  #ak-shell[data-dock="bottom"] .silent-ticks { flex-direction: row; }
+  #ak-shell[data-dock="top"] .silent-ticks i,
+  #ak-shell[data-dock="bottom"] .silent-ticks i { width: 8px; height: 2px; }
+
+  .silent-dwell-bar {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 2px;
+    background: var(--ak-yellow);
+    transform-origin: left center;
+    transform: scaleX(0);
+    display: none;
+  }
+  #ak-shell[data-dock="top"][data-mon="m2"] .silent-dwell-bar { display: block; }
+
+  /* ---- STANDBY ---- */
+  .view-standby {
+    background: var(--ak-paper);
+    cursor: grab;
+    position: relative;
+    overflow: hidden;
+  }
+  #ak-shell[data-tone="caution"] .view-standby { background: var(--ak-paper-caution); }
+  #ak-shell.is-dragging .view-standby { cursor: grabbing; }
+
+  .sb-v {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; position: relative;
+  }
+  .sb-v-rail {
+    position: absolute; top: 0; bottom: 0; width: 3px;
+    background: var(--shell-signal); z-index: 3;
+    transition: width 120ms var(--ease-standard);
+  }
+  #ak-shell[data-dock="right"] .sb-v-rail { left: 0; }
+  #ak-shell[data-dock="left"] .sb-v-rail { right: 0; }
+  #ak-shell.is-dragging .sb-v-rail { width: 5px; }
+
+  .sb-v-hz { height: 14px; flex-shrink: 0; }
+  .sb-v-bay {
+    height: 46px; background: var(--ak-graphite);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), 0 100%);
+    padding-bottom: 5px; position: relative; overflow: hidden;
+  }
+  .sb-v-bay::after, .sb-h-bay::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(105deg, transparent 36%, rgba(255,255,255,0.34) 50%, transparent 64%);
+    background-size: 250% 100%;
+    background-position: 150% 0;
+  }
+  #ak-shell:hover .sb-v-bay::after,
+  #ak-shell:hover .sb-h-bay::after,
+  #ak-shell.play-sheen .sb-v-bay::after,
+  #ak-shell.play-sheen .sb-h-bay::after {
+    animation: sheen-sweep calc(420ms * var(--motion-scale)) var(--ease-emph) both;
+  }
+  @keyframes sheen-sweep {
+    0% { background-position: 150% 0; }
+    100% { background-position: -50% 0; }
+  }
+
+  .sb-v-count {
+    font-family: var(--ak-font-mono); font-size: 14px; font-weight: 800; line-height: 1;
+    color: var(--shell-signal);
+  }
+  #ak-shell[data-tone="standby"] .sb-v-count { color: #DCE2E8; }
+
+  .sb-v-tag {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 5px 0 6px;
+  }
+  #ak-shell[data-dock="right"] .sb-v-tag { padding-left: 3px; }
+  #ak-shell[data-dock="left"] .sb-v-tag { padding-right: 3px; }
+
+  .sb-v-code {
+    font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800;
+    color: var(--shell-signal-text);
+  }
+  .sb-chev {
+    font-family: var(--ak-font-mono); font-size: 14px; font-weight: 800; line-height: 1;
+    color: var(--ak-text);
+  }
+
+  /* Subtle 3-tick micro-grip (fades in on hover) */
+  .micro-grip {
+    display: flex; gap: 2px; opacity: 0; pointer-events: none;
+    transition: opacity 140ms var(--ease-standard);
+  }
+  .micro-grip i { display: block; background: rgba(38, 44, 51, 0.55); }
+  #ak-shell:hover .micro-grip,
+  #ak-shell.is-dragging .micro-grip { opacity: 1; }
+  .sb-v .micro-grip { flex-direction: column; gap: 2px; margin: 1px 0; }
+  .sb-v .micro-grip i { width: 8px; height: 1.5px; }
+  .sb-h .micro-grip { flex-direction: row; gap: 2px; margin-right: 4px; }
+  .sb-h .micro-grip i { width: 1.5px; height: 8px; }
+
+  .sb-h {
+    width: 100%; height: 100%;
+    display: none; align-items: stretch; position: relative;
+  }
+  .sb-h-rail {
+    position: absolute; left: 0; right: 0; height: 3px;
+    background: var(--shell-signal); z-index: 3;
+    transition: height 120ms var(--ease-standard);
+  }
+  #ak-shell[data-dock="top"] .sb-h-rail { bottom: 0; }
+  #ak-shell[data-dock="bottom"] .sb-h-rail { top: 0; }
+  #ak-shell.is-dragging .sb-h-rail { height: 5px; }
+
+  .sb-h-main {
+    flex: 1; display: flex; align-items: center; gap: 5px; padding: 0 6px 0 8px; min-width: 0;
+  }
+  #ak-shell[data-dock="top"] .sb-h-main { padding-bottom: 3px; }
+  #ak-shell[data-dock="bottom"] .sb-h-main { padding-top: 3px; }
+  .sb-h-label {
+    font-family: var(--ak-font-mono); font-size: 9.5px; font-weight: 800;
+    color: var(--shell-signal-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sb-h-bay {
+    width: 60px; flex-shrink: 0; background: var(--ak-graphite);
+    display: flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 0 11px 0 9px;
+    clip-path: polygon(9px 0, 100% 0, 100% 100%, 0 100%);
+    position: relative; overflow: hidden;
+  }
+  .sb-h-count {
+    font-family: var(--ak-font-mono); font-size: 12px; font-weight: 800; color: var(--shell-signal);
+  }
+  #ak-shell[data-tone="standby"] .sb-h-count { color: #DCE2E8; }
+  .sb-h-bay .sb-chev { color: #F3F4EF; font-size: 12px; }
+  .sb-h-hz { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; }
+
+  #ak-shell[data-dock="top"] .sb-v,
+  #ak-shell[data-dock="bottom"] .sb-v { display: none; }
+  #ak-shell[data-dock="top"] .sb-h,
+  #ak-shell[data-dock="bottom"] .sb-h { display: flex; }
+
+  /* ---- EXPANDED ---- */
+  .view-expanded {
+    flex-direction: column;
+    background:
+      linear-gradient(var(--ak-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--ak-grid-line) 1px, transparent 1px),
+      var(--ak-canvas);
+    background-size: 20px 20px;
+  }
+  #ak-shell[data-dock="bottom"] .view-expanded { flex-direction: column-reverse; }
+
+  .exp-header {
+    height: 46px; flex-shrink: 0;
+    background: var(--ak-paper);
+    border-bottom: 1px solid var(--ak-hairline);
+    display: flex; align-items: stretch; cursor: pointer; position: relative;
+  }
+  #ak-shell[data-tone="caution"] .exp-header { background: var(--ak-paper-caution); }
+  #ak-shell[data-dock="bottom"] .exp-header { border-bottom: none; border-top: 1px solid var(--ak-hairline); }
+  #ak-shell[data-dock="left"] .exp-header { flex-direction: row-reverse; }
+  body[data-drag-header="true"] .exp-header { cursor: grab; }
+  .exp-h-rail { width: 4px; background: var(--shell-signal); flex-shrink: 0; }
+  .exp-h-title {
+    flex: 1; padding: 0 10px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  }
+  #ak-shell[data-dock="left"] .exp-h-title { align-items: flex-end; }
+  .exp-kicker {
+    display: flex; align-items: center; gap: 5px;
+    font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800; color: var(--ak-meta);
+  }
+  .exp-title {
+    font-family: var(--ak-font-command); font-size: 14px; font-weight: 900; color: var(--ak-text);
+  }
+  .exp-bay {
+    width: 102px; flex-shrink: 0; background: var(--ak-graphite);
+    display: flex; align-items: stretch; justify-content: space-between;
+    padding-left: 16px;
+    clip-path: polygon(12px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #ak-shell[data-dock="left"] .exp-bay {
+    flex-direction: row-reverse; padding-left: 0; padding-right: 16px;
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 100%, 0 100%);
+  }
+  .exp-bay-m { display: flex; flex-direction: column; justify-content: center; line-height: 1; }
+  .exp-bay-num { font-family: var(--ak-font-mono); font-size: 19px; font-weight: 800; color: var(--shell-signal); }
+  #ak-shell[data-tone="standby"] .exp-bay-num { color: #DCE2E8; }
+  .exp-bay-lbl { font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800; color: var(--shell-signal); margin-top: 2px; }
+  .exp-bay-hz { width: 28px; clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%); }
+  #ak-shell[data-dock="left"] .exp-bay-hz { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%); }
+
+  .exp-list {
+    flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 7px; overflow: hidden;
+  }
+  .exp-card {
+    background: var(--ak-paper-bright);
+    border: 1px solid #3E454C;
+    border-left: 4px solid var(--ak-blue);
+    padding: 6px 8px;
+    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+  }
+  .exp-card.is-caution { background: var(--ak-paper-caution); border-color: var(--ak-yellow-border); border-left-color: var(--ak-yellow); }
+  .exp-card.is-read { background: #E2E5E0; border-color: #C2C7C2; border-left-color: var(--ak-gray); opacity: 0.78; }
+  .exp-card-code { font-family: var(--ak-font-mono); font-size: 9px; font-weight: 800; color: var(--ak-blue-paper); }
+  .exp-card.is-caution .exp-card-code { color: var(--ak-yellow-text); }
+  .exp-card.is-read .exp-card-code { color: #61696F; }
+  .exp-card-t { font-size: 11.5px; font-weight: 800; color: var(--ak-text); margin: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exp-card-b { font-family: var(--ak-font-mono); font-size: 9.5px; color: var(--ak-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .exp-footer {
+    height: 22px; flex-shrink: 0;
+    background: #DADED8;
+    border-bottom: 2px solid var(--shell-signal);
+    padding: 0 9px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--ak-font-mono); font-size: 9px; font-weight: 700; color: var(--ak-text);
+  }
+  #ak-shell[data-dock="bottom"] .exp-footer { border-bottom: none; border-top: 2px solid var(--shell-signal); }
+  .footer-led { display: inline-block; width: 5px; height: 5px; background: var(--ak-green); margin-right: 5px; vertical-align: middle; }
+
+  /* =====================================================================
+   *  Stage A: Local Magnetic Rail Track, Max-Stop Marker & Inline Tag
+   * ===================================================================== */
+  .drag-rail {
+    position: absolute;
+    pointer-events: none;
+    z-index: 52;
+    background: rgba(233, 235, 231, 0.82);
+    border: 1px solid rgba(17, 19, 21, 0.25);
+    display: none;
+  }
+  .drag-rail.visible { display: block; }
+  .drag-rail.vertical {
+    width: 6px;
+    background-image: repeating-linear-gradient(180deg, rgba(17, 19, 21, 0.35) 0 1px, transparent 1px 12px);
+  }
+  .drag-rail.horizontal {
+    height: 6px;
+    background-image: repeating-linear-gradient(90deg, rgba(17, 19, 21, 0.35) 0 1px, transparent 1px 12px);
+  }
+  .drag-rail-active {
+    position: absolute;
+    background: var(--shell-signal);
+  }
+  .drag-rail-wake {
+    position: absolute;
+    pointer-events: none;
+    background: var(--shell-signal);
+    opacity: 0;
+  }
+  .drag-rail-notch {
+    position: absolute;
+    width: 0; height: 0;
+    pointer-events: none;
+  }
+  .drag-rail-notch.is-snapped { filter: drop-shadow(0 0 2px var(--shell-signal)); }
+
+  /* Stage A elastic pull tension bridge between wall & pulled shell */
+  .tension-bridge {
+    position: absolute;
+    pointer-events: none;
+    z-index: 54;
+    display: none;
+    --tb-color: var(--shell-signal);
+  }
+  .tension-bridge.visible { display: block; }
+  .tension-bridge i {
+    position: absolute;
+    display: block;
+    background: repeating-linear-gradient(90deg, var(--tb-color) 0 3px, transparent 3px 5px);
+  }
+  .tension-bridge.vertical-bridge i {
+    background: repeating-linear-gradient(180deg, var(--tb-color) 0 3px, transparent 3px 5px);
+  }
+
+  .clamp-stop {
+    position: absolute;
+    pointer-events: none;
+    z-index: 53;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    color: var(--ak-yellow);
+  }
+  .clamp-stop.visible { display: flex; }
+  .clamp-stop-bar {
+    background: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 3px, var(--ak-ink) 3px 6px);
+    border: 1px solid var(--ak-ink);
+  }
+  .clamp-stop-lbl {
+    background: var(--ak-ink);
+    padding: 1px 4px;
+  }
+
+  .coord-tag {
+    position: absolute;
+    pointer-events: none;
+    z-index: 75;
+    display: none;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px 0 8px;
+    background: var(--ak-graphite);
+    border-left: 3px solid var(--shell-signal);
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #F3F4EF;
+    white-space: nowrap;
+    box-shadow: 3px 3px 0 rgba(17, 19, 21, 0.35);
+    font-variant-numeric: tabular-nums;
+  }
+  .coord-tag.visible { display: flex; }
+  .coord-tag .snap-badge {
+    color: var(--shell-signal);
+    margin-left: 5px;
+  }
+
+  /* =====================================================================
+   *  Stage B: Target Edge 1:1 Snap Slot Ghost
+   * ===================================================================== */
+  .snap-ghost {
+    position: absolute;
+    pointer-events: none;
+    z-index: 58;
+    display: none;
+    --ghost-signal: var(--ak-yellow);
+  }
+  .snap-ghost.visible { display: block; }
+
+  .snap-ghost-body {
+    position: relative;
+    width: 100%; height: 100%;
+    background:
+      linear-gradient(rgba(17, 19, 21, 0.06) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(17, 19, 21, 0.06) 1px, transparent 1px),
+      rgba(243, 244, 239, 0.76);
+    background-size: 16px 16px;
+    border: 1.5px dashed #111315;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--ak-font-mono);
+    font-size: 9.5px;
+    font-weight: 800;
+    color: #111315;
+    overflow: hidden;
+  }
+  .snap-ghost[data-dock="right"] .snap-ghost-body {
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    flex-direction: column;
+    border-right-style: solid;
+    border-right: 4px solid var(--ghost-signal);
+  }
+  .snap-ghost[data-dock="left"] .snap-ghost-body {
+    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+    flex-direction: column;
+    border-left-style: solid;
+    border-left: 4px solid var(--ghost-signal);
+  }
+  .snap-ghost[data-dock="top"] .snap-ghost-body {
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    gap: 8px;
+    border-top-style: solid;
+    border-top: 4px solid var(--ghost-signal);
+  }
+  .snap-ghost[data-dock="bottom"] .snap-ghost-body {
+    clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
+    gap: 8px;
+    border-bottom-style: solid;
+    border-bottom: 4px solid var(--ghost-signal);
+  }
+
+  .snap-ghost-code {
+    writing-mode: horizontal-tb;
+    text-align: center;
+    line-height: 1.25;
+  }
+
+  .seam-badge {
+    position: absolute;
+    display: none;
+    background: #FFF9DC;
+    color: #7A6300;
+    border: 1px solid #B89000;
+    font-family: var(--ak-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 62;
+  }
+  .seam-badge.visible { display: block; }
+
+  /* =====================================================================
+   *  Stage B: 2 Flush-Docking Kinetic Carrier Silhouettes (layered / dart)
+   * ===================================================================== */
+  .carrier-ghost {
+    position: fixed;
+    left: 0; top: 0;
+    width: 204px; height: 38px;
+    pointer-events: none;
+    display: none;
+    transform-origin: center center;
+    will-change: transform, opacity;
+    --car-signal: var(--ak-yellow);
+  }
+  .carrier-ghost.visible { display: block; }
+  .carrier-ghost[data-shape="dart"] {
+    width: 194px; height: 46px;
+    transition: clip-path 190ms var(--ease-op);
+  }
+  .carrier-ghost[data-shape="dart"][data-target-dock="right"] {
+    clip-path: polygon(0% 8%, 88% 8%, 100% 24%, 100% 76%, 88% 92%, 0% 92%, 7% 50%);
+  }
+  .carrier-ghost[data-shape="dart"][data-target-dock="left"] {
+    clip-path: polygon(12% 8%, 100% 8%, 93% 50%, 100% 92%, 12% 92%, 0% 76%, 0% 24%);
+  }
+  .carrier-ghost[data-shape="dart"][data-target-dock="top"] {
+    clip-path: polygon(16% 0%, 84% 0%, 100% 26%, 94% 94%, 50% 80%, 6% 94%, 0% 26%);
+  }
+  .carrier-ghost[data-shape="dart"][data-target-dock="bottom"] {
+    clip-path: polygon(6% 6%, 50% 20%, 94% 6%, 100% 74%, 84% 100%, 16% 100%, 0% 74%);
+  }
+  .carrier-ghost[data-shape="layered"] {
+    width: 204px; height: 44px;
+    transition: clip-path 190ms var(--ease-op);
+  }
+  .carrier-ghost[data-shape="layered"][data-target-dock="right"] {
+    clip-path: polygon(12px 12px, 204px 12px, 204px 44px, 0 44px);
+  }
+  .carrier-ghost[data-shape="layered"][data-target-dock="left"] {
+    clip-path: polygon(0 12px, 136px 12px, 148px 44px, 0 44px);
+  }
+  .carrier-ghost[data-shape="layered"][data-target-dock="top"] {
+    clip-path: polygon(0 0, 204px 0, 192px 30px, 12px 30px);
+  }
+  .carrier-ghost[data-shape="layered"][data-target-dock="bottom"] {
+    clip-path: polygon(12px 14px, 192px 14px, 204px 44px, 0 44px);
+  }
+  #carrier-ghost-1 {
+    z-index: 9997;
+    background: var(--car-signal);
+    border: 1.5px solid #111315;
+    opacity: 0;
+  }
+  #carrier-ghost-2 {
+    z-index: 9996;
+    background: transparent;
+    border: 1.5px solid var(--car-signal);
+    opacity: 0;
+  }
+
+  #carrier-speedlines {
+    position: fixed;
+    left: 0; top: 0;
+    width: 140px; height: 48px;
+    margin-left: -70px; margin-top: -24px;
+    pointer-events: none;
+    z-index: 9995;
+    display: none;
+    transform-origin: center center;
+    will-change: transform, opacity;
+    --car-signal: var(--ak-yellow);
+  }
+  #carrier-speedlines.visible { display: block; }
+  #carrier-speedlines i {
+    position: absolute;
+    left: 112px;
+    height: 1.5px;
+    width: 0;
+    transform-origin: left center;
+    will-change: width, opacity;
+  }
+  #carrier-speedlines .sl-1 { top: 12px; background: var(--car-signal); }
+  #carrier-speedlines .sl-2 { top: 23px; background: #111315; height: 2px; }
+  #carrier-speedlines .sl-3 { top: 34px; background: var(--car-signal); opacity: 0.85; }
+
+  #drag-carrier {
+    position: fixed;
+    left: 0; top: 0;
+    width: 204px; height: 38px;
+    pointer-events: none;
+    z-index: 9999;
+    display: none;
+    transform-origin: center center;
+    transform: translate3d(-500px, -500px, 0);
+    filter: drop-shadow(6px 8px 0 rgba(17, 19, 21, 0.34));
+    will-change: transform, filter;
+    --car-signal: var(--ak-yellow);
+    --car-stripe-pos: 0px;
+    --p-base-x: 0px;
+    --p-base-y: 0px;
+    --p-top-x: 0px;
+    --p-top-y: 0px;
+  }
+  #drag-carrier.visible { display: block; }
+  #drag-carrier[data-shape="dart"] { width: 208px; height: 52px; }
+  #drag-carrier[data-shape="layered"] { width: 204px; height: 44px; }
+
+  .car-hull {
+    position: relative;
+    height: 100%;
+  }
+  .car-outer {
+    width: 100%; height: 100%;
+    position: relative;
+    background: #111315;
+  }
+  .car-inner {
+    width: 100%; height: 100%;
+    background:
+      repeating-linear-gradient(-45deg, rgba(17, 19, 21, 0.032) 0 1px, transparent 1px 8px),
+      var(--ak-paper);
+    display: flex; align-items: stretch;
+    position: relative;
+    overflow: hidden;
+  }
+  .car-sheen {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6;
+    background: linear-gradient(105deg, transparent 32%, rgba(255, 255, 255, 0.72) 50%, transparent 68%);
+    background-size: 260% 100%;
+    background-position: 160% 0;
+    opacity: 0;
+  }
+  .car-sheen.play-detach-sheen {
+    animation: car-detach-sheen calc(240ms * var(--motion-scale)) var(--ease-emph) both;
+  }
+  @keyframes car-detach-sheen {
+    0% { background-position: 160% 0; opacity: 1; }
+    100% { background-position: -60% 0; opacity: 0; }
+  }
+
+  /* Detached tail split booster (dart mode) */
+  .car-fin-left {
+    position: absolute;
+    pointer-events: none;
+    display: none;
+    will-change: transform, opacity;
+  }
+  #drag-carrier[data-shape="dart"] .car-fin-left {
+    display: block;
+    background: #111315;
+    z-index: 1;
+    transition: left 190ms var(--ease-op), right 190ms var(--ease-op), top 190ms var(--ease-op), bottom 190ms var(--ease-op), width 190ms var(--ease-op), height 190ms var(--ease-op), clip-path 190ms var(--ease-op);
+  }
+  .car-fin-left::before {
+    content: "";
+    position: absolute;
+    inset: 1.5px;
+    background: var(--car-signal);
+    clip-path: inherit;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-fin-left {
+    left: 0; right: auto; top: 7px; bottom: auto; width: 14px; height: 38px;
+    clip-path: polygon(0% 0%, 43% 0%, 100% 50%, 43% 100%, 0% 100%, 57% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-fin-left {
+    right: 0; left: auto; top: 7px; bottom: auto; width: 14px; height: 38px;
+    clip-path: polygon(57% 0%, 100% 0%, 43% 50%, 100% 100%, 57% 100%, 0% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-fin-left {
+    left: 60px; right: auto; bottom: 0; top: auto; width: 88px; height: 11px;
+    clip-path: polygon(0% 100%, 50% 0%, 100% 100%, 86% 100%, 50% 42%, 14% 100%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-fin-left {
+    left: 60px; right: auto; top: 0; bottom: auto; width: 88px; height: 11px;
+    clip-path: polygon(0% 0%, 14% 0%, 50% 58%, 86% 0%, 100% 0%, 50% 100%);
+  }
+
+  /* Slanted Leading Signal Rail */
+  .car-rail {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 17px;
+    background: var(--car-signal);
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  /* Left Live Mini-Display Preview Bay */
+  .car-compass-bay {
+    background: var(--ak-graphite);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    position: relative;
+    z-index: 3;
+    flex-shrink: 0;
+  }
+  .car-deck-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: stretch;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* --- SHAPE 1: DART (平头梭翼 — 宽幅平直磁吸面 + 45° 收肩 + 尾部 V 槽) --- */
+  #drag-carrier[data-shape="dart"] .car-hull {
+    position: absolute;
+    left: 7px; top: 3px;
+    width: 194px; height: 46px;
+    z-index: 2;
+  }
+  #drag-carrier[data-shape="dart"] .car-outer,
+  #drag-carrier[data-shape="dart"] .car-inner,
+  #drag-carrier[data-shape="dart"] .car-rail,
+  #drag-carrier[data-shape="dart"] .car-compass-bay,
+  #drag-carrier[data-shape="dart"] .car-deck-wrap,
+  #drag-carrier[data-shape="dart"] .car-hz {
+    transition: clip-path 190ms var(--ease-op), left 190ms var(--ease-op), right 190ms var(--ease-op), top 190ms var(--ease-op), bottom 190ms var(--ease-op), width 190ms var(--ease-op), height 190ms var(--ease-op), padding 190ms var(--ease-op);
+  }
+  #drag-carrier[data-shape="dart"] .car-rail {
+    position: absolute;
+    background-color: var(--car-signal);
+    background-repeat: no-repeat;
+    background-position: center;
+    clip-path: none;
+    z-index: 5;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-rail,
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-rail {
+    background-image:
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315);
+    background-size: 3px 1.5px;
+    background-position: center 22%, center 50%, center 78%;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-rail,
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-rail {
+    background-image:
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315);
+    background-size: 1.5px 3px;
+    background-position: 28% center, 50% center, 72% center;
+  }
+  #drag-carrier[data-shape="dart"] .car-deck-wrap {
+    height: 100%;
+  }
+
+  /* RIGHT: 右端垂直平直磁吸面 + 45° 收肩 + 左 V 尾槽 */
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-outer {
+    clip-path: polygon(0% 8%, 88% 8%, 100% 24%, 100% 76%, 88% 92%, 0% 92%, 7% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-inner {
+    flex-direction: row;
+    padding: 4px 6px 4px 0;
+    clip-path: polygon(1.6% 12%, 87.2% 12%, 98.4% 26%, 98.4% 74%, 87.2% 88%, 1.6% 88%, 8.4% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-rail {
+    left: auto; right: 2px; top: 24%; bottom: 24%; width: 5px; height: auto;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-compass-bay {
+    width: 62px;
+    padding-left: 16px;
+    padding-right: 6px;
+    clip-path: polygon(0% 0%, 86% 0%, 100% 50%, 86% 100%, 0% 100%, 12% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-deck-wrap {
+    flex-direction: row;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="right"] .car-hz {
+    width: 12px;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%);
+  }
+
+  /* LEFT: 左端垂直平直磁吸面 + 45° 收肩 + 右 V 尾槽 */
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-outer {
+    clip-path: polygon(12% 8%, 100% 8%, 93% 50%, 100% 92%, 12% 92%, 0% 76%, 0% 24%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-inner {
+    flex-direction: row-reverse;
+    padding: 4px 0 4px 6px;
+    clip-path: polygon(12.8% 12%, 98.4% 12%, 91.6% 50%, 98.4% 88%, 12.8% 88%, 1.6% 74%, 1.6% 26%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-rail {
+    left: 2px; right: auto; top: 24%; bottom: 24%; width: 5px; height: auto;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-compass-bay {
+    width: 62px;
+    padding-left: 6px;
+    padding-right: 16px;
+    clip-path: polygon(14% 0%, 100% 0%, 88% 50%, 100% 100%, 14% 100%, 0% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-deck-wrap {
+    flex-direction: row-reverse;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="left"] .car-hz {
+    width: 12px;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%);
+  }
+
+  /* TOP: 顶缘宽幅水平平直吸顶面 + 两侧斜肩 + 底部隐身 V 槽 */
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-outer {
+    clip-path: polygon(16% 0%, 84% 0%, 100% 26%, 94% 94%, 50% 80%, 6% 94%, 0% 26%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-inner {
+    flex-direction: row;
+    padding: 8px 12px 7px 14px;
+    clip-path: polygon(16.8% 4.5%, 83.2% 4.5%, 98.4% 28%, 92.6% 90%, 50% 76%, 7.4% 90%, 1.6% 28%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-rail {
+    left: 17%; right: 17%; top: 2px; bottom: auto; width: auto; height: 4.5px;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-compass-bay {
+    width: 56px;
+    padding-left: 8px;
+    padding-right: 6px;
+    clip-path: polygon(10% 0%, 100% 0%, 88% 100%, 0% 100%, 0% 50%, 5% 25%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-deck-wrap {
+    flex-direction: row;
+    padding-left: 4px;
+    padding-right: 2px;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="top"] .car-hz {
+    width: 14px;
+    clip-path: polygon(18% 0%, 100% 0%, 82% 100%, 0% 100%);
+  }
+
+  /* BOTTOM: 底缘宽幅水平平直着陆面 + 两侧斜肩 + 顶部隐身 V 槽 */
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-outer {
+    clip-path: polygon(6% 6%, 50% 20%, 94% 6%, 100% 74%, 84% 100%, 16% 100%, 0% 74%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-inner {
+    flex-direction: row;
+    padding: 7px 12px 8px 14px;
+    clip-path: polygon(7.4% 10%, 50% 24%, 92.6% 10%, 98.4% 72%, 83.2% 95.5%, 16.8% 95.5%, 1.6% 72%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-rail {
+    left: 17%; right: 17%; bottom: 2px; top: auto; width: auto; height: 4.5px;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-compass-bay {
+    width: 56px;
+    padding-left: 8px;
+    padding-right: 6px;
+    clip-path: polygon(0% 0%, 88% 0%, 100% 100%, 10% 100%, 5% 75%, 0% 50%);
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-deck-wrap {
+    flex-direction: row;
+    padding-left: 4px;
+    padding-right: 2px;
+  }
+  #drag-carrier[data-shape="dart"][data-target-dock="bottom"] .car-hz {
+    width: 14px;
+    clip-path: polygon(0% 0%, 82% 0%, 100% 100%, 18% 100%);
+  }
+
+  /* --- SHAPE 2: LAYERED (双层贴边翼 — 贴边侧平直对齐 + 尾侧斜掠) --- */
+  .car-base-anchor {
+    position: absolute;
+    display: none;
+    background-color: var(--car-signal);
+    background-repeat: no-repeat;
+    pointer-events: none;
+    z-index: 4;
+    transition: left 190ms var(--ease-op), right 190ms var(--ease-op), top 190ms var(--ease-op), bottom 190ms var(--ease-op), width 190ms var(--ease-op), height 190ms var(--ease-op), clip-path 190ms var(--ease-op);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="right"] .car-base-anchor,
+  #drag-carrier[data-shape="layered"][data-target-dock="left"] .car-base-anchor {
+    background-image:
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315);
+    background-size: 3px 1.5px;
+    background-position: center 22%, center 50%, center 78%;
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="top"] .car-base-anchor,
+  #drag-carrier[data-shape="layered"][data-target-dock="bottom"] .car-base-anchor {
+    background-image:
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315),
+      linear-gradient(#111315, #111315);
+    background-size: 1.5px 3px;
+    background-position: 28% center, 50% center, 72% center;
+  }
+  #drag-carrier[data-shape="layered"] .car-base-anchor {
+    display: block;
+  }
+  #drag-carrier[data-shape="layered"] .car-hull {
+    width: 204px; height: 44px;
+  }
+  #drag-carrier[data-shape="layered"] .car-outer,
+  #drag-carrier[data-shape="layered"] .car-inner {
+    background: transparent;
+    padding: 0;
+    clip-path: none;
+    overflow: visible;
+  }
+  #drag-carrier[data-shape="layered"] .car-rail {
+    display: none;
+  }
+  #drag-carrier[data-shape="layered"] .car-compass-bay {
+    position: absolute;
+    left: 0; top: 13px;
+    width: 204px; height: 31px;
+    padding-left: 16px;
+    padding-right: 0;
+    justify-content: flex-start;
+    flex-direction: row;
+    background: var(--ak-graphite);
+    border-top: 1.5px solid #111315;
+    border-bottom: 1.5px solid #111315;
+    clip-path: polygon(11px 0, 100% 0, calc(100% - 11px) 100%, 0 100%);
+    transform: translate3d(var(--p-base-x), var(--p-base-y), 0);
+    will-change: transform;
+    z-index: 2;
+    transition: left 190ms var(--ease-op), top 190ms var(--ease-op), width 190ms var(--ease-op), height 190ms var(--ease-op), clip-path 190ms var(--ease-op), padding 190ms var(--ease-op);
+  }
+  #drag-carrier[data-shape="layered"] .car-deck-wrap {
+    position: absolute;
+    left: 52px; top: 0;
+    width: 136px; height: 29px;
+    background:
+      repeating-linear-gradient(-45deg, rgba(17, 19, 21, 0.035) 0 1px, transparent 1px 8px),
+      var(--ak-paper-bright);
+    border-top: 1.5px solid #111315;
+    border-bottom: 1.5px solid #111315;
+    padding-left: 12px;
+    clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+    transform: translate3d(var(--p-top-x), var(--p-top-y), 0);
+    will-change: transform;
+    z-index: 4;
+    transition: left 190ms var(--ease-op), top 190ms var(--ease-op), width 190ms var(--ease-op), height 190ms var(--ease-op), clip-path 190ms var(--ease-op), padding 190ms var(--ease-op);
+  }
+  #drag-carrier[data-shape="layered"] .car-deck-wrap::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 14px;
+    background: var(--car-signal);
+    clip-path: polygon(10px 0, 14px 0, 4px 100%, 0 100%);
+    z-index: 5;
+    transition: clip-path 190ms var(--ease-op);
+  }
+  #drag-carrier[data-shape="layered"] .car-hz {
+    width: 16px;
+    clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+    transition: clip-path 190ms var(--ease-op);
+  }
+
+  /* RIGHT: 右缘 90° 平直磁吸墙 + 左缘 / 斜掠 */
+  #drag-carrier[data-shape="layered"][data-target-dock="right"] .car-compass-bay {
+    left: 0; top: 12px; width: 204px; height: 32px; padding-left: 16px;
+    clip-path: polygon(12px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="right"] .car-base-anchor {
+    right: 0; left: auto; top: 0; bottom: 0; width: 5px; height: auto;
+    clip-path: none;
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="right"] .car-deck-wrap {
+    left: 52px; top: 0; width: 146px; height: 29px; padding-left: 12px;
+    clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="right"] .car-deck-wrap::before {
+    clip-path: polygon(10px 0, 14px 0, 4px 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="right"] .car-hz {
+    width: 14px;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  }
+
+  /* LEFT: 左缘 90° 平直磁吸墙 + 右缘 \ 斜掠 */
+  #drag-carrier[data-shape="layered"][data-target-dock="left"] .car-compass-bay {
+    left: 0; top: 12px; width: 148px; height: 32px; padding-left: 16px;
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="left"] .car-base-anchor {
+    left: 0; right: auto; top: 0; bottom: 0; width: 5px; height: auto;
+    clip-path: none;
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="left"] .car-deck-wrap {
+    left: 58px; top: 0; width: 146px; height: 29px; padding-left: 10px;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="left"] .car-deck-wrap::before {
+    clip-path: polygon(0 0, 4px 0, 4px 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="left"] .car-hz {
+    width: 16px;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 10px 100%);
+  }
+
+  /* TOP: 顶缘 0° 全宽平直吸顶磁板 + 底部斜切收窄 */
+  #drag-carrier[data-shape="layered"][data-target-dock="top"] .car-compass-bay {
+    left: 0; top: 0; width: 204px; height: 30px; padding-left: 16px;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 12px) 100%, 12px 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="top"] .car-base-anchor {
+    left: 0; right: 0; top: 0; bottom: auto; width: auto; height: 4.5px;
+    clip-path: none;
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="top"] .car-deck-wrap {
+    left: 54px; top: 15px; width: 142px; height: 29px; padding-left: 12px;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 10px 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="top"] .car-deck-wrap::before {
+    clip-path: polygon(0 0, 4px 0, 14px 100%, 10px 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="top"] .car-hz {
+    width: 15px;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  }
+
+  /* BOTTOM: 底缘 0° 全宽平直着陆磁板 + 顶部斜切收窄 */
+  #drag-carrier[data-shape="layered"][data-target-dock="bottom"] .car-compass-bay {
+    left: 0; top: 14px; width: 204px; height: 30px; padding-left: 16px;
+    clip-path: polygon(12px 0, calc(100% - 12px) 0, 100% 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="bottom"] .car-base-anchor {
+    left: 0; right: 0; bottom: 0; top: auto; width: auto; height: 4.5px;
+    clip-path: none;
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="bottom"] .car-deck-wrap {
+    left: 54px; top: 0; width: 142px; height: 29px; padding-left: 12px;
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="bottom"] .car-deck-wrap::before {
+    clip-path: polygon(10px 0, 14px 0, 4px 100%, 0 100%);
+  }
+  #drag-carrier[data-shape="layered"][data-target-dock="bottom"] .car-hz {
+    width: 15px;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+  }
+
+  .car-mini-single {
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+  }
+  .car-mini-screen {
+    width: 26px; height: 17px;
+    background: #272F38;
+    border: 1px solid #5D666E;
+    position: relative;
+  }
+  .car-mini-stand {
+    width: 8px; height: 2px;
+    background: #5D666E;
+  }
+  .car-mini-dual {
+    display: none; flex-direction: column; align-items: center; gap: 2px;
+  }
+  .car-mini-dual .car-mini-screen {
+    width: 24px;
+    opacity: 0.48;
+  }
+  .car-mini-dual .car-mini-screen.m1 { height: 8px; }
+  .car-mini-dual .car-mini-screen.m2 { height: 9px; }
+  .car-mini-dual .car-mini-screen.is-target {
+    opacity: 1;
+    border-color: #9DA7B0;
+    background: #2F3944;
+  }
+
+  .mini-edge {
+    position: absolute;
+    display: block;
+    background: transparent;
+  }
+  .mini-edge.e-r { right: -1px; top: -1px; bottom: -1px; width: 2px; }
+  .mini-edge.e-l { left: -1px; top: -1px; bottom: -1px; width: 2px; }
+  .mini-edge.e-t { top: -1px; left: -1px; right: -1px; height: 2px; }
+  .mini-edge.e-b { bottom: -1px; left: -1px; right: -1px; height: 2px; }
+
+  .car-mini-screen[data-edge="right"] .e-r,
+  .car-mini-screen[data-edge="left"] .e-l,
+  .car-mini-screen[data-edge="top"] .e-t,
+  .car-mini-screen[data-edge="bottom"] .e-b {
+    background: var(--car-signal);
+  }
+  .mini-thumb {
+    position: absolute;
+    background: var(--car-signal);
+    border-radius: 0;
+    box-shadow: 0 0 3px var(--car-signal);
+    display: none;
+  }
+  .car-mini-screen[data-edge] .mini-thumb { display: block; }
+
+  /* Center Telemetry Deck */
+  .car-text {
+    flex: 1; min-width: 0;
+    padding: 0 4px 0 3px;
+    display: flex; flex-direction: column; justify-content: center; gap: 2px;
+    font-family: var(--ak-font-mono);
+    line-height: 1.05;
+    font-variant-numeric: tabular-nums;
+  }
+  .car-top {
+    font-size: 8.5px; font-weight: 800; color: var(--ak-meta);
+    display: flex; align-items: center; justify-content: space-between;
+    white-space: nowrap;
+  }
+  .car-flow {
+    display: inline-flex; gap: 0.5px; font-size: 9px; letter-spacing: -1px;
+    color: var(--ak-ink); opacity: 0.35;
+  }
+  .car-flow i { font-style: normal; opacity: 0.28; }
+  .car-bot {
+    font-size: 11px; font-weight: 800; color: var(--ak-ink);
+    display: flex; align-items: center; gap: 5px;
+    white-space: nowrap;
+  }
+  .car-dir-pill {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 14px; height: 14px;
+    background: var(--ak-graphite);
+    color: var(--car-signal);
+    font-size: 9.5px; font-weight: 800;
+    line-height: 1;
+    clip-path: polygon(0 0, calc(100% - 3px) 0, 100% 3px, 100% 100%, 0 100%);
+  }
+
+  /* Right Animated Hazard Tailpiece */
+  .car-hz {
+    width: 16px; flex-shrink: 0;
+    background-size: 12px 12px;
+    background-position: var(--car-stripe-pos) 0;
+  }
+  .car-hz.hazard-caution {
+    background-image: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 4px, var(--ak-ink) 4px 8px);
+  }
+  .car-hz.hazard-unread {
+    background-image: repeating-linear-gradient(-45deg, var(--ak-blue) 0 4px, #1B2229 4px 8px);
+  }
+  .car-hz.hazard-standby {
+    background-image: repeating-linear-gradient(-45deg, #8B9398 0 4px, #242A30 4px 8px);
+  }
+
+  /* Orbiting Target Direction Pointer Arrow */
+  #carrier-pointer {
+    position: fixed;
+    left: 0; top: 0;
+    width: 10px; height: 10px;
+    margin-left: -5px; margin-top: -5px;
+    pointer-events: none;
+    z-index: 10000;
+    display: none;
+    will-change: transform;
+    --car-signal: var(--ak-yellow);
+  }
+  #carrier-pointer.visible { display: block; }
+  #carrier-pointer::before {
+    content: "";
+    display: block;
+    width: 0; height: 0;
+    border-top: 5px solid transparent;
+    border-bottom: 5px solid transparent;
+    border-left: 9px solid var(--car-signal);
+    filter: drop-shadow(1px 1px 0 #111315);
+  }
+</style>
+</head>
+<body data-drag-header="false">
+
+<header class="bench-header" id="bench-header">
+  <div class="bench-row">
+    <div class="bench-brand">
+      <span class="bench-badge">PATS // 拖动吸附原型</span>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="载具外形">
+      <button class="ctrl-btn active" data-shape-btn="layered">双层贴边翼</button>
+      <button class="ctrl-btn" data-shape-btn="dart">平头梭翼</button>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="显示器模式">
+      <button class="ctrl-btn active" data-display="single">单屏 1112×834</button>
+      <button class="ctrl-btn" data-display="dual">双屏 主+副</button>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="通知状态">
+      <button class="ctrl-btn active" data-tone-btn="caution">待审批 (03)</button>
+      <button class="ctrl-btn" data-tone-btn="unread">未读 (02)</button>
+      <button class="ctrl-btn" data-tone-btn="standby">0 未读 (Silent)</button>
+    </div>
+
+    <div class="ctrl-group" role="group" aria-label="行为开关">
+      <button class="ctrl-btn active-blue" id="btn-free-dock">全边自由停靠</button>
+      <button class="ctrl-btn" id="btn-drag-header">拖展开顶栏</button>
+      <button class="ctrl-btn" id="btn-bg">深色壁纸</button>
+      <select class="ctrl-select" id="sel-speed" title="动效倍速">
+        <option value="1">1×</option>
+        <option value="2.85">0.35×</option>
+      </select>
+      <button class="ctrl-btn" id="btn-reduced">减弱动效</button>
+    </div>
+  </div>
+
+  <div class="telemetry-strip">
+    <span class="tele-pill" id="tele-phase-pill">PHASE: <strong id="tele-phase">IDLE</strong></span>
+    <span>MON: <strong id="tele-mon">M2</strong></span>
+    <span>DOCK: <strong id="tele-dock">R</strong></span>
+    <span>POS: <strong id="tele-pos">Y:164</strong></span>
+    <span class="tele-hint" id="tele-hint">拖拽滑块沿边微调或拉离边缘换边 · 单击展开 · Esc / 右键取消</span>
+  </div>
+</header>
+
+<main class="stage-viewport">
+  <div class="stage-scaler" id="stage-scaler" data-bg="dark">
+
+    <!-- SINGLE MONITOR STAGE -->
+    <div id="stage-single">
+      <div class="seam-indicator">
+        <span>▲ 主屏底边接缝 (DISPLAY1)</span>
+        <span style="color:var(--ak-yellow);font-weight:700;">副屏 1112×834 · rcWork 786px · 任务栏 48px</span>
+      </div>
+      <div class="monitor-frame single">
+        <div class="desktop-work" id="work-single" data-mon-id="m2" style="height:786px;">
+          <div class="mon-tag">M2 · 1112×786</div>
+          <div class="mock-win" style="left:46px;top:52px;width:620px;height:410px;">
+            <div class="mock-win-bar"><span>Antigravity — Workspace</span><span>×</span></div>
+            <div class="mock-win-body">
+              <div class="mock-line" style="width:62%;"></div>
+              <div class="mock-line" style="width:84%;"></div>
+              <div class="mock-line" style="width:48%;"></div>
+              <div class="mock-line" style="width:76%;"></div>
+            </div>
+          </div>
+          <!-- Local Rail / Clamp Stop / Coord Tag / Ghost mount inside active monitor -->
+        </div>
+        <div class="win-taskbar" style="height:48px;">
+          <div class="tb-center">
+            <div class="tb-icon">⊞</div>
+            <div class="tb-icon active">AG</div>
+            <div class="tb-icon">⌘</div>
+          </div>
+          <span>23:57</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- DUAL MONITOR STAGE -->
+    <div id="stage-dual" style="display:none;">
+      <div class="monitor-frame">
+        <div class="desktop-work" id="work-m1" data-mon-id="m1" style="height:360px;">
+          <div class="mon-tag">M1 主屏 · 2560×1440 @ 125% (缩放示意)</div>
+          <div class="mock-win" style="left:60px;top:42px;width:540px;height:250px;">
+            <div class="mock-win-bar"><span>Primary Monitor — Editor</span><span>×</span></div>
+            <div class="mock-win-body">
+              <div class="mock-line" style="width:55%;"></div>
+              <div class="mock-line" style="width:78%;"></div>
+              <div class="mock-line" style="width:42%;"></div>
+            </div>
+          </div>
+        </div>
+        <div class="win-taskbar" style="height:32px;">
+          <div class="tb-center">
+            <div class="tb-icon">⊞</div>
+            <div class="tb-icon active">AG</div>
+          </div>
+          <span>M1</span>
+        </div>
+      </div>
+
+      <div class="seam-indicator dual-seam">━━ 显示器物理接缝 (M1 ↔ M2 · 贴顶带 320ms 防误触) ━━</div>
+
+      <div class="monitor-frame">
+        <div class="desktop-work" id="work-m2" data-mon-id="m2" style="height:420px;">
+          <div class="mon-tag">M2 副屏 · 1112×834 @ 100% (缩放示意)</div>
+          <div class="mock-win" style="left:60px;top:44px;width:540px;height:260px;">
+            <div class="mock-win-bar"><span>Secondary Monitor — Reference</span><span>×</span></div>
+            <div class="mock-win-body">
+              <div class="mock-line" style="width:68%;"></div>
+              <div class="mock-line" style="width:52%;"></div>
+              <div class="mock-line" style="width:74%;"></div>
+            </div>
+          </div>
+        </div>
+        <div class="win-taskbar" style="height:36px;">
+          <div class="tb-center">
+            <div class="tb-icon">⊞</div>
+            <div class="tb-icon active">AG</div>
+          </div>
+          <span>M2</span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<!-- SHARED REPARENTABLE OVERLAYS (moved into target .desktop-work dynamically) -->
+<div class="drag-rail" id="drag-rail">
+  <div class="drag-rail-wake" id="drag-rail-wake"></div>
+  <div class="drag-rail-active" id="drag-rail-active"></div>
+  <div class="drag-rail-notch" id="notch-25"></div>
+  <div class="drag-rail-notch" id="notch-50"></div>
+  <div class="drag-rail-notch" id="notch-75"></div>
+</div>
+
+<div class="tension-bridge" id="tension-bridge">
+  <i class="tb-1"></i>
+  <i class="tb-2"></i>
+</div>
+
+<div class="clamp-stop" id="clamp-stop">
+  <div class="clamp-stop-bar" id="clamp-stop-bar"></div>
+  <span class="clamp-stop-lbl">MAX</span>
+</div>
+
+<div class="coord-tag" id="coord-tag">
+  <span id="coord-tag-text">DOCK:R · Y:164</span>
+  <span class="snap-badge" id="coord-snap-badge"></span>
+</div>
+
+<div class="snap-ghost" id="snap-ghost" data-dock="right">
+  <div class="snap-ghost-body">
+    <span class="snap-ghost-code" id="snap-ghost-code">SNAP:R<br>▸ 164</span>
+  </div>
+  <div class="lock-reticles" id="ghost-reticles">
+    <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+  </div>
+</div>
+
+<div class="seam-badge" id="seam-badge">SEAM · 防误触 320ms</div>
+
+<!-- DOCKED AK/UI SHELL -->
+<div id="ak-shell" data-mon="m2" data-dock="right" data-state="standby" data-tone="caution">
+  <div id="ak-shell-border"></div>
+  <div id="ak-shell-body">
+    <!-- SILENT -->
+    <div class="state-view view-silent" id="view-silent">
+      <div class="silent-spine"></div>
+      <div class="silent-ticks"><i></i><i></i><i></i></div>
+      <div class="silent-dwell-bar" id="silent-dwell-bar"></div>
+    </div>
+
+    <!-- STANDBY -->
+    <div class="state-view view-standby" id="view-standby">
+      <div class="sb-v">
+        <div class="sb-v-rail"></div>
+        <div class="sb-v-hz hazard-caution" id="sb-v-hz"></div>
+        <div class="sb-v-bay">
+          <span class="sig-dot"></span>
+          <span class="sb-v-count" id="sb-v-count">03</span>
+        </div>
+        <div class="sb-v-tag">
+          <span class="sb-v-code" id="sb-v-code">CAU</span>
+          <div class="micro-grip"><i></i><i></i><i></i></div>
+          <span class="sb-chev" id="sb-v-chev">‹</span>
+        </div>
+      </div>
+      <div class="sb-h">
+        <div class="sb-h-rail"></div>
+        <div class="sb-h-main">
+          <div class="micro-grip"><i></i><i></i><i></i></div>
+          <span class="sig-dot"></span>
+          <span class="sb-h-label" id="sb-h-label">CAUTION // 待审批</span>
+        </div>
+        <div class="sb-h-bay">
+          <span class="sb-h-count" id="sb-h-count">03</span>
+          <span class="sb-chev" id="sb-h-chev">▾</span>
+          <div class="sb-h-hz hazard-caution" id="sb-h-hz"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EXPANDED -->
+    <div class="state-view view-expanded" id="view-expanded">
+      <div class="exp-header" id="exp-header" title="单击收起（开启「拖展开顶栏」后可拖动）">
+        <div class="exp-h-rail"></div>
+        <div class="exp-h-title">
+          <div class="exp-kicker"><span class="sig-dot"></span><span>PATS // NOTIF</span></div>
+          <div class="exp-title">反重力通知</div>
+        </div>
+        <div class="exp-bay">
+          <div class="exp-bay-m">
+            <span class="exp-bay-num" id="exp-bay-num">03</span>
+            <span class="exp-bay-lbl" id="exp-bay-lbl">CAUTION</span>
+          </div>
+          <div class="exp-bay-hz hazard-caution" id="exp-bay-hz"></div>
+        </div>
+      </div>
+      <div class="exp-list">
+        <div class="exp-card is-caution">
+          <div class="exp-card-code">CAUTION // 待审批</div>
+          <div class="exp-card-t">请求授权 · Dock Position Persist</div>
+          <div class="exp-card-b">cargo test --quiet</div>
+        </div>
+        <div class="exp-card">
+          <div class="exp-card-code">RI // 已完成</div>
+          <div class="exp-card-t">Drag-to-Redock Visual Spec</div>
+          <div class="exp-card-b">会话已完成，点击跳转对话</div>
+        </div>
+        <div class="exp-card is-read">
+          <div class="exp-card-code">READ // 已完成</div>
+          <div class="exp-card-t">Multi-Monitor DPI Calibration</div>
+          <div class="exp-card-b">会话已完成，点击跳转对话</div>
+        </div>
+      </div>
+      <div class="exp-footer">
+        <span><i class="footer-led"></i>WPN // LIVE</span>
+        <span id="exp-footer-meta">SYNC OK · DOCK:R</span>
+      </div>
+    </div>
+  </div>
+  <div class="lock-reticles" id="shell-reticles">
+    <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+  </div>
+</div>
+
+<!-- KINETIC STAGE B OVERLAYS: SPEED-LINES, 2-LAYER AFTERIMAGE GHOSTS, CARRIER, POINTER -->
+<div id="carrier-speedlines">
+  <i class="sl-1"></i><i class="sl-2"></i><i class="sl-3"></i>
+</div>
+<div class="carrier-ghost" id="carrier-ghost-2" data-shape="layered" data-target-dock="right"></div>
+<div class="carrier-ghost" id="carrier-ghost-1" data-shape="layered" data-target-dock="right"></div>
+
+<div id="drag-carrier" data-shape="layered" data-target-dock="right">
+  <div class="car-fin-left" id="car-fin-left"></div>
+  <div class="car-hull" id="car-hull">
+    <div class="car-outer">
+      <div class="car-inner">
+        <div class="car-rail"></div>
+        <div class="car-compass-bay" id="car-compass-bay">
+          <i class="car-base-anchor" aria-hidden="true"></i>
+          <div class="car-mini-single" id="car-mini-single">
+            <div class="car-mini-screen" id="mini-scr-single" data-edge="right">
+              <i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i>
+              <span class="mini-thumb" id="mini-thumb-single"></span>
+            </div>
+            <div class="car-mini-stand"></div>
+          </div>
+          <div class="car-mini-dual" id="car-mini-dual">
+            <div class="car-mini-screen m1" id="mini-scr-m1">
+              <i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i>
+              <span class="mini-thumb" id="mini-thumb-m1"></span>
+            </div>
+            <div class="car-mini-screen m2 is-target" id="mini-scr-m2" data-edge="right">
+              <i class="mini-edge e-r"></i><i class="mini-edge e-l"></i><i class="mini-edge e-t"></i><i class="mini-edge e-b"></i>
+              <span class="mini-thumb" id="mini-thumb-m2"></span>
+            </div>
+          </div>
+        </div>
+        <div class="car-deck-wrap" id="car-deck-wrap">
+          <div class="car-text">
+            <div class="car-top">
+              <span id="car-top-lbl">M2 · TRANSIT</span>
+              <span class="car-flow" id="car-flow"><i>›</i><i>›</i><i>›</i></span>
+            </div>
+            <div class="car-bot">
+              <span class="car-dir-pill" id="car-dir-pill">R</span>
+              <span id="car-bot-pos">Y:164</span>
+            </div>
+          </div>
+          <div class="car-hz hazard-caution" id="car-hz"></div>
+          <div class="car-sheen" id="car-sheen"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="carrier-pointer"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const DIMS = {
+    right:  { silent: { w: 8,  h: 72 }, standby: { w: 32,  h: 122 }, expanded: { w: 288, h: 340 } },
+    left:   { silent: { w: 8,  h: 72 }, standby: { w: 32,  h: 122 }, expanded: { w: 288, h: 340 } },
+    top:    { silent: { w: 78, h: 10 }, standby: { w: 188, h: 28  }, expanded: { w: 300, h: 320 } },
+    bottom: { silent: { w: 78, h: 10 }, standby: { w: 188, h: 28  }, expanded: { w: 300, h: 320 } },
+  };
+  const DOCK_CODE = { right: 'R', left: 'L', top: 'T', bottom: 'B' };
+  const DOCK_ARROW = { right: '▸', left: '◂', top: '▴', bottom: '▾' };
+  const CHEV_OPEN = { right: '‹', left: '›', top: '▾', bottom: '▴' };
+
+  const DETACH_PX = 56;
+  const REATTACH_PX = 38;
+  const EDGE_HYST_PX = 10;
+  const MAGNET_PX = 6;
+
+  const state = {
+    carrierShape: 'layered', // 'layered' | 'dart'
+    displayMode: 'single',  // 'single' | 'dual'
+    tone: 'caution',        // 'caution' | 'unread' | 'standby'
+    freeDock: true,
+    dragHeader: false,
+    bg: 'dark',
+    motionScale: 1,
+    reducedMotion: false,
+
+    monId: 'm2',
+    dock: 'right',
+    offset: 164,            // Y for L/R, X (from left) for T/B
+    view: 'standby',        // 'silent' | 'standby' | 'expanded'
+
+    pointerDown: false,
+    dragging: false,
+    pointerId: null,
+    downFromHeader: false,
+    downClientX: 0,
+    downClientY: 0,
+    grabAlongOffset: 0,     // cursor offset inside slider along axis
+    origMonId: 'm2',
+    origDock: 'right',
+    origOffset: 164,
+
+    phase: 'idle',          // 'idle' | 'rail' | 'detached'
+    targetMonId: 'm2',
+    targetDock: 'right',
+    targetOffset: 164,
+    snappedPct: null,
+
+    silentHoldTimer: 0,
+    dwellRaf: 0,
+    dwellStart: 0,
+    suppressNextClick: false,
+  };
+
+  // 60fps velocity-driven kinetic physics state (zero CPU when idle)
+  const phys = {
+    rafId: 0,
+    lastTs: 0,
+    x: 0,
+    y: 0,
+    targetX: 0,
+    targetY: 0,
+    vx: 0,
+    vy: 0,
+    rot: 0,
+    skewX: 0,
+    stripePos: 0,
+    flowPhase: 0,
+    finOpen: 0,
+    detachStart: 0,
+    trail: [],
+    railOffset: 164,
+    railTargetOffset: 164,
+    railVel: 0,
+    railPull: 0,
+    railTargetPull: 0,
+    railSnappedPct: null,
+  };
+
+  const el = {
+    root: document.documentElement,
+    scaler: document.getElementById('stage-scaler'),
+    stageSingle: document.getElementById('stage-single'),
+    stageDual: document.getElementById('stage-dual'),
+    workSingle: document.getElementById('work-single'),
+    workM1: document.getElementById('work-m1'),
+    workM2: document.getElementById('work-m2'),
+    shell: document.getElementById('ak-shell'),
+    shellReticles: document.getElementById('shell-reticles'),
+    silentView: document.getElementById('view-silent'),
+    silentDwell: document.getElementById('silent-dwell-bar'),
+    standbyView: document.getElementById('view-standby'),
+    expHeader: document.getElementById('exp-header'),
+    sbVHz: document.getElementById('sb-v-hz'),
+    sbHHz: document.getElementById('sb-h-hz'),
+    sbVCount: document.getElementById('sb-v-count'),
+    sbHCount: document.getElementById('sb-h-count'),
+    sbVCode: document.getElementById('sb-v-code'),
+    sbHLabel: document.getElementById('sb-h-label'),
+    sbVChev: document.getElementById('sb-v-chev'),
+    sbHChev: document.getElementById('sb-h-chev'),
+    expBayNum: document.getElementById('exp-bay-num'),
+    expBayLbl: document.getElementById('exp-bay-lbl'),
+    expBayHz: document.getElementById('exp-bay-hz'),
+    expFooterMeta: document.getElementById('exp-footer-meta'),
+    rail: document.getElementById('drag-rail'),
+    railWake: document.getElementById('drag-rail-wake'),
+    railActive: document.getElementById('drag-rail-active'),
+    tensionBridge: document.getElementById('tension-bridge'),
+    n25: document.getElementById('notch-25'),
+    n50: document.getElementById('notch-50'),
+    n75: document.getElementById('notch-75'),
+    clampStop: document.getElementById('clamp-stop'),
+    clampStopBar: document.getElementById('clamp-stop-bar'),
+    coordTag: document.getElementById('coord-tag'),
+    coordText: document.getElementById('coord-tag-text'),
+    coordSnap: document.getElementById('coord-snap-badge'),
+    ghost: document.getElementById('snap-ghost'),
+    ghostCode: document.getElementById('snap-ghost-code'),
+    ghostReticles: document.getElementById('ghost-reticles'),
+    seamBadge: document.getElementById('seam-badge'),
+    carrier: document.getElementById('drag-carrier'),
+    carGhost1: document.getElementById('carrier-ghost-1'),
+    carGhost2: document.getElementById('carrier-ghost-2'),
+    carSpeedlines: document.getElementById('carrier-speedlines'),
+    carSl1: document.querySelector('#carrier-speedlines .sl-1'),
+    carSl2: document.querySelector('#carrier-speedlines .sl-2'),
+    carSl3: document.querySelector('#carrier-speedlines .sl-3'),
+    carPointer: document.getElementById('carrier-pointer'),
+    carFinLeft: document.getElementById('car-fin-left'),
+    carSheen: document.getElementById('car-sheen'),
+    carMiniSingle: document.getElementById('car-mini-single'),
+    carMiniDual: document.getElementById('car-mini-dual'),
+    miniScrSingle: document.getElementById('mini-scr-single'),
+    miniThumbSingle: document.getElementById('mini-thumb-single'),
+    miniScrM1: document.getElementById('mini-scr-m1'),
+    miniThumbM1: document.getElementById('mini-thumb-m1'),
+    miniScrM2: document.getElementById('mini-scr-m2'),
+    miniThumbM2: document.getElementById('mini-thumb-m2'),
+    carTopLbl: document.getElementById('car-top-lbl'),
+    carFlow: document.getElementById('car-flow'),
+    carDirPill: document.getElementById('car-dir-pill'),
+    carBotPos: document.getElementById('car-bot-pos'),
+    carHz: document.getElementById('car-hz'),
+    telePhasePill: document.getElementById('tele-phase-pill'),
+    telePhase: document.getElementById('tele-phase'),
+    teleMon: document.getElementById('tele-mon'),
+    teleDock: document.getElementById('tele-dock'),
+    telePos: document.getElementById('tele-pos'),
+    teleHint: document.getElementById('tele-hint'),
+  };
+
+  function getMonitors() {
+    if (state.displayMode === 'single') {
+      return [{ id: 'm2', label: 'M2', workEl: el.workSingle, workW: 1112, workH: 786 }];
+    }
+    return [
+      { id: 'm1', label: 'M1', workEl: el.workM1, workW: 1112, workH: 360 },
+      { id: 'm2', label: 'M2', workEl: el.workM2, workW: 1112, workH: 420 },
+    ];
+  }
+
+  function getMon(id) {
+    const list = getMonitors();
+    return list.find(m => m.id === id) || list[list.length - 1];
+  }
+
+  function hitMonitorByClient(clientX, clientY) {
+    const mons = getMonitors();
+    let best = mons[0];
+    let bestDist = Infinity;
+    for (const m of mons) {
+      const r = m.workEl.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return { mon: m, rect: r };
+      }
+      const dx = Math.max(r.left - clientX, 0, clientX - r.right);
+      const dy = Math.max(r.top - clientY, 0, clientY - r.bottom);
+      const d = dx * dx + dy * dy;
+      if (d < bestDist) {
+        bestDist = d;
+        best = m;
+      }
+    }
+    return { mon: best, rect: best.workEl.getBoundingClientRect() };
+  }
+
+  function clientToMonCoords(clientX, clientY, mon) {
+    const r = mon.workEl.getBoundingClientRect();
+    const mx = (clientX - r.left) * (mon.workW / Math.max(1, r.width));
+    const my = (clientY - r.top) * (mon.workH / Math.max(1, r.height));
+    return { mx, my };
+  }
+
+  function isHoriz(dock) { return dock === 'top' || dock === 'bottom'; }
+
+  function signalHex() {
+    if (state.tone === 'caution') return '#FFD802';
+    if (state.tone === 'unread') return '#0098DC';
+    return '#8C949A';
+  }
+
+  function getMaxOffset(mon, dock, forView) {
+    const d = DIMS[dock];
+    const sz = state.freeDock
+      ? (forView === 'expanded' ? d.expanded : d.standby)
+      : d.expanded;
+    if (isHoriz(dock)) return Math.max(0, mon.workW - sz.w);
+    return Math.max(0, mon.workH - sz.h);
+  }
+
+  function getClampSafeMax(mon, dock) {
+    const d = DIMS[dock].expanded;
+    return isHoriz(dock) ? Math.max(0, mon.workW - d.w) : Math.max(0, mon.workH - d.h);
+  }
+
+  function clampAndMagnet(raw, mon, dock, useMagnet) {
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+    let v = Math.max(0, Math.min(maxOff, raw));
+    let snappedPct = null;
+    if (useMagnet && maxOff > 40) {
+      for (const pct of [0.25, 0.5, 0.75]) {
+        const mark = maxOff * pct;
+        if (Math.abs(v - mark) <= MAGNET_PX) {
+          v = Math.round(mark);
+          snappedPct = Math.round(pct * 100);
+          break;
+        }
+      }
+    }
+    return { offset: Math.round(v), snappedPct, maxOff };
+  }
+
+  function perpDistToEdge(mx, my, mon, dock) {
+    if (dock === 'right') return mon.workW - mx;
+    if (dock === 'left') return mx;
+    if (dock === 'top') return my;
+    return mon.workH - my;
+  }
+
+  function nearestEdge(mx, my, mon, prevDock) {
+    const dists = {
+      right: Math.max(0, mon.workW - mx),
+      left: Math.max(0, mx),
+      top: Math.max(0, my),
+      bottom: Math.max(0, mon.workH - my),
+    };
+    let best = prevDock;
+    let minD = Infinity;
+    for (const [edge, d] of Object.entries(dists)) {
+      if (d < minD) { minD = d; best = edge; }
+    }
+    if (best !== prevDock && Math.abs(dists[best] - dists[prevDock]) < EDGE_HYST_PX) {
+      return prevDock;
+    }
+    return best;
+  }
+
+  function applyScale() {
+    const headerH = document.getElementById('bench-header').offsetHeight || 82;
+    const availW = window.innerWidth - 32;
+    const availH = window.innerHeight - headerH - 42;
+    const rawH = state.displayMode === 'single' ? 856 : 840;
+    const scale = Math.min(1, Math.max(0.45, Math.min(availW / 1112, availH / rawH)));
+    el.root.style.setProperty('--stage-scale', scale.toFixed(3));
+  }
+
+  function restartAnim(node, cls) {
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+  }
+
+  function setHazard(node, tone) {
+    node.classList.remove('hazard-caution', 'hazard-unread', 'hazard-standby');
+    node.classList.add(`hazard-${tone}`);
+  }
+
+  function updateToneVisuals() {
+    const count = state.tone === 'caution' ? '03' : (state.tone === 'unread' ? '02' : '00');
+    const codeV = state.tone === 'caution' ? 'CAU' : (state.tone === 'unread' ? 'NEW' : 'RDY');
+    const lblH = state.tone === 'caution' ? 'CAUTION // 待审批' : (state.tone === 'unread' ? 'UNREAD // 新完成' : 'STANDBY // 待机');
+    const lblBay = state.tone === 'caution' ? 'CAUTION' : (state.tone === 'unread' ? 'UNREAD' : 'STANDBY');
+
+    el.shell.dataset.tone = state.tone;
+    setHazard(el.sbVHz, state.tone);
+    setHazard(el.sbHHz, state.tone);
+    setHazard(el.expBayHz, state.tone);
+    setHazard(el.carHz, state.tone);
+    el.sbVCount.textContent = count;
+    el.sbHCount.textContent = count;
+    el.expBayNum.textContent = count;
+    el.sbVCode.textContent = codeV;
+    el.sbHLabel.textContent = lblH;
+    el.expBayLbl.textContent = lblBay;
+    el.carrier.style.setProperty('--car-signal', signalHex());
+    el.carGhost1.style.setProperty('--car-signal', signalHex());
+    el.carGhost2.style.setProperty('--car-signal', signalHex());
+    el.carSpeedlines.style.setProperty('--car-signal', signalHex());
+    el.carPointer.style.setProperty('--car-signal', signalHex());
+    el.ghost.style.setProperty('--ghost-signal', signalHex());
+  }
+
+  function mountShell(mon, dock, offset, viewOverride) {
+    const view = viewOverride || state.view;
+    if (el.shell.parentElement !== mon.workEl) {
+      mon.workEl.appendChild(el.shell);
+    }
+    el.shell.dataset.mon = mon.id;
+    el.shell.dataset.dock = dock;
+    el.shell.dataset.state = view;
+    el.sbVChev.textContent = CHEV_OPEN[dock];
+    el.sbHChev.textContent = CHEV_OPEN[dock];
+    el.expFooterMeta.textContent = `SYNC OK · DOCK:${DOCK_CODE[dock]}`;
+
+    const d = DIMS[dock][view];
+    el.shell.style.width = `${d.w}px`;
+    el.shell.style.height = `${d.h}px`;
+
+    // For expanded view, temporarily clamp inside work area so it never clips off-screen
+    let pos = offset;
+    if (view === 'expanded') {
+      const maxPos = isHoriz(dock) ? Math.max(0, mon.workW - d.w) : Math.max(0, mon.workH - d.h);
+      pos = Math.max(0, Math.min(maxPos, offset));
+    } else {
+      const maxPos = isHoriz(dock) ? Math.max(0, mon.workW - d.w) : Math.max(0, mon.workH - d.h);
+      pos = Math.max(0, Math.min(maxPos, offset));
+    }
+
+    el.shell.style.left = '';
+    el.shell.style.right = '';
+    el.shell.style.top = '';
+    el.shell.style.bottom = '';
+    if (dock === 'right') {
+      el.shell.style.right = '0px';
+      el.shell.style.top = `${pos}px`;
+    } else if (dock === 'left') {
+      el.shell.style.left = '0px';
+      el.shell.style.top = `${pos}px`;
+    } else if (dock === 'top') {
+      el.shell.style.top = '0px';
+      el.shell.style.left = `${pos}px`;
+    } else {
+      el.shell.style.bottom = '0px';
+      el.shell.style.left = `${pos}px`;
+    }
+  }
+
+  function stopPhysicsLoop() {
+    if (phys.rafId) {
+      cancelAnimationFrame(phys.rafId);
+      phys.rafId = 0;
+    }
+    phys.lastTs = 0;
+    phys.vx = 0;
+    phys.vy = 0;
+    phys.rot = 0;
+    phys.skewX = 0;
+    phys.finOpen = 0;
+    phys.railVel = 0;
+    phys.railPull = 0;
+    phys.railTargetPull = 0;
+    phys.trail.length = 0;
+    el.shell.style.transform = '';
+    el.carFinLeft.style.transform = '';
+    el.carrier.style.setProperty('--p-base-x', '0px');
+    el.carrier.style.setProperty('--p-base-y', '0px');
+    el.carrier.style.setProperty('--p-top-x', '0px');
+    el.carrier.style.setProperty('--p-top-y', '0px');
+    el.carGhost1.style.opacity = '0';
+    el.carGhost2.style.opacity = '0';
+    el.carSl1.style.width = '0px';
+    el.carSl2.style.width = '0px';
+    el.carSl3.style.width = '0px';
+    el.railWake.style.opacity = '0';
+  }
+
+  function hideOverlays() {
+    stopPhysicsLoop();
+    el.rail.classList.remove('visible');
+    el.tensionBridge.classList.remove('visible');
+    el.clampStop.classList.remove('visible');
+    el.coordTag.classList.remove('visible');
+    el.ghost.classList.remove('visible');
+    el.ghostReticles.classList.remove('is-locked-steady');
+    el.seamBadge.classList.remove('visible');
+    el.carrier.classList.remove('visible');
+    el.carGhost1.classList.remove('visible');
+    el.carGhost2.classList.remove('visible');
+    el.carSpeedlines.classList.remove('visible');
+    el.carPointer.classList.remove('visible');
+  }
+
+  function clampNum(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+
+  function applyMiniThumb(scrEl, thumbEl, dock, offset, maxOff) {
+    const ratio = maxOff > 0 ? clampNum(offset / maxOff, 0, 1) : 0;
+    scrEl.dataset.edge = dock;
+    thumbEl.style.left = '';
+    thumbEl.style.right = '';
+    thumbEl.style.top = '';
+    thumbEl.style.bottom = '';
+    if (dock === 'right' || dock === 'left') {
+      thumbEl.style.width = '3px';
+      thumbEl.style.height = '5px';
+      const maxPx = Math.max(0, scrEl.clientHeight - 5);
+      thumbEl.style.top = `${Math.round(ratio * maxPx)}px`;
+      if (dock === 'right') thumbEl.style.right = '-1px';
+      else thumbEl.style.left = '-1px';
+    } else {
+      thumbEl.style.height = '3px';
+      thumbEl.style.width = '7px';
+      const maxPx = Math.max(0, scrEl.clientWidth - 7);
+      thumbEl.style.left = `${Math.round(ratio * maxPx)}px`;
+      if (dock === 'top') thumbEl.style.top = '-1px';
+      else thumbEl.style.bottom = '-1px';
+    }
+  }
+
+  function updateCarrierPreview(mon, dock, offset) {
+    const isDual = state.displayMode === 'dual';
+    el.carMiniSingle.style.display = isDual ? 'none' : 'flex';
+    el.carMiniDual.style.display = isDual ? 'flex' : 'none';
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+
+    if (!isDual) {
+      applyMiniThumb(el.miniScrSingle, el.miniThumbSingle, dock, offset, maxOff);
+    } else {
+      const m1Target = mon.id === 'm1';
+      el.miniScrM1.classList.toggle('is-target', m1Target);
+      el.miniScrM2.classList.toggle('is-target', !m1Target);
+      if (m1Target) {
+        el.miniScrM2.removeAttribute('data-edge');
+        applyMiniThumb(el.miniScrM1, el.miniThumbM1, dock, offset, maxOff);
+      } else {
+        el.miniScrM1.removeAttribute('data-edge');
+        applyMiniThumb(el.miniScrM2, el.miniThumbM2, dock, offset, maxOff);
+      }
+    }
+
+    const isCrossMon = mon.id !== state.origMonId;
+    el.carTopLbl.textContent = isCrossMon ? `→ ${mon.label}` : `${mon.label} · TRANSIT`;
+    el.carDirPill.textContent = DOCK_CODE[dock];
+    el.carBotPos.textContent = `${isHoriz(dock) ? 'X' : 'Y'}:${offset}`;
+  }
+
+  function getGhostScreenCenter() {
+    const gr = el.ghost.getBoundingClientRect();
+    return { gx: gr.left + gr.width * 0.5, gy: gr.top + gr.height * 0.5 };
+  }
+
+  function applyCarrierFrame(now, speed) {
+    // Detach pop kick (0.86 -> 1.05 -> 1.0 over 160ms)
+    let scale = 1;
+    if (!state.reducedMotion && phys.detachStart > 0) {
+      const elapsed = now - phys.detachStart;
+      if (elapsed < 160) {
+        const p = elapsed / 160;
+        if (p < 0.45) {
+          const e = p / 0.45;
+          scale = 0.86 + (1.05 - 0.86) * (1 - Math.pow(1 - e, 3));
+        } else {
+          const e = (p - 0.45) / 0.55;
+          scale = 1.05 + (1.0 - 1.05) * (1 - Math.pow(1 - e, 3));
+        }
+      } else {
+        phys.detachStart = 0;
+      }
+    }
+
+    const halfW = state.carrierShape === 'dart' ? 104 : 102;
+    const halfH = state.carrierShape === 'dart' ? 26 : (state.carrierShape === 'layered' ? 22 : 19);
+    const gHalfW = state.carrierShape === 'dart' ? 97 : halfW;
+    const gHalfH = state.carrierShape === 'dart' ? 23 : halfH;
+    const stretchX = state.reducedMotion ? 1 : (1 + clampNum(speed * 0.0042, 0, 0.075));
+    const stretchY = state.reducedMotion ? 1 : (1 - clampNum(speed * 0.0028, 0, 0.045));
+    const tx = phys.x - halfW;
+    const ty = phys.y - halfH;
+    el.carrier.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${phys.rot.toFixed(2)}deg) skewX(${phys.skewX.toFixed(2)}deg) scale(${(scale * stretchX).toFixed(3)}, ${(scale * stretchY).toFixed(3)})`;
+
+    // Split mechanical fins expansion & staggered plate parallax
+    if (state.reducedMotion) {
+      phys.finOpen = 0;
+      el.carFinLeft.style.transform = '';
+      el.carrier.style.setProperty('--p-base-x', '0px');
+      el.carrier.style.setProperty('--p-base-y', '0px');
+      el.carrier.style.setProperty('--p-top-x', '0px');
+      el.carrier.style.setProperty('--p-top-y', '0px');
+    } else {
+      const targetFin = clampNum(speed * 0.65, 0, 11);
+      phys.finOpen += (targetFin - phys.finOpen) * 0.24;
+      if (phys.finOpen < 0.05) phys.finOpen = 0;
+      let dfx = 0;
+      let dfy = 0;
+      if (state.targetDock === 'right') dfx = -phys.finOpen;
+      else if (state.targetDock === 'left') dfx = phys.finOpen;
+      else if (state.targetDock === 'top') dfy = phys.finOpen * 0.65;
+      else dfy = -phys.finOpen * 0.65;
+      el.carFinLeft.style.transform = `translate3d(${dfx.toFixed(2)}px, ${dfy.toFixed(2)}px, 0)`;
+
+      const topPx = clampNum(phys.vx * 0.42, -7, 7);
+      const topPy = clampNum(phys.vy * 0.3, -4, 4);
+      el.carrier.style.setProperty('--p-top-x', `${topPx.toFixed(2)}px`);
+      el.carrier.style.setProperty('--p-top-y', `${topPy.toFixed(2)}px`);
+      el.carrier.style.setProperty('--p-base-x', `${(-topPx * 0.45).toFixed(2)}px`);
+      el.carrier.style.setProperty('--p-base-y', `${(-topPy * 0.45).toFixed(2)}px`);
+    }
+
+    // Velocity-shifted 0-blur hard shadow (biased toward target dock wall in layered/dart modes)
+    const dockShadow = (state.carrierShape === 'layered' || state.carrierShape === 'dart')
+      ? ({ right: [7, 6], left: [-7, 6], top: [0, -5], bottom: [0, 8] }[state.targetDock] || [6, 8])
+      : [6, 8];
+    const shX = state.reducedMotion ? dockShadow[0] : clampNum(dockShadow[0] - phys.vx * 0.45, -14, 18);
+    const shY = state.reducedMotion ? dockShadow[1] : clampNum(dockShadow[1] - phys.vy * 0.45, -10, 20);
+    el.carrier.style.filter = `drop-shadow(${shX.toFixed(1)}px ${shY.toFixed(1)}px 0 rgba(17,19,21,0.34))`;
+
+    // Animated hazard tailpiece scroll & 3-chevron flow wave
+    if (!state.reducedMotion) {
+      phys.stripePos = (phys.stripePos + (speed > 0.4 ? (0.4 + speed * 0.35) : 0)) % 12;
+      el.carrier.style.setProperty('--car-stripe-pos', `${phys.stripePos.toFixed(2)}px`);
+
+      const flowIcons = el.carFlow.children;
+      if (speed > 0.8) {
+        phys.flowPhase = (phys.flowPhase + 0.14 + speed * 0.02) % 3;
+        el.carFlow.style.opacity = '0.9';
+        for (let i = 0; i < flowIcons.length; i++) {
+          const d = Math.abs(i - phys.flowPhase);
+          const bright = d < 0.85 || d > 2.15;
+          flowIcons[i].style.opacity = bright ? '1' : '0.24';
+        }
+      } else {
+        el.carFlow.style.opacity = '0.32';
+        for (let i = 0; i < flowIcons.length; i++) flowIcons[i].style.opacity = '0.5';
+      }
+    }
+
+    // 2-layer chamfered afterimage ghosts
+    if (!state.reducedMotion && phys.trail.length > 0) {
+      const g1 = phys.trail[Math.max(0, phys.trail.length - 3)];
+      const g2 = phys.trail[Math.max(0, phys.trail.length - 6)];
+      const op1 = clampNum((speed - 2.2) / 14, 0, 0.36);
+      const op2 = clampNum((speed - 4.2) / 18, 0, 0.18);
+      el.carGhost1.style.transform = `translate3d(${(g1.x - gHalfW).toFixed(1)}px, ${(g1.y - gHalfH).toFixed(1)}px, 0) rotate(${g1.rot.toFixed(2)}deg) skewX(${g1.skewX.toFixed(2)}deg)`;
+      el.carGhost1.style.opacity = op1.toFixed(3);
+      el.carGhost2.style.transform = `translate3d(${(g2.x - gHalfW).toFixed(1)}px, ${(g2.y - gHalfH).toFixed(1)}px, 0) rotate(${g2.rot.toFixed(2)}deg) skewX(${g2.skewX.toFixed(2)}deg)`;
+      el.carGhost2.style.opacity = op2.toFixed(3);
+    } else {
+      el.carGhost1.style.opacity = '0';
+      el.carGhost2.style.opacity = '0';
+    }
+
+    // Trailing speed-lines opposite velocity vector
+    if (!state.reducedMotion && speed > 2.0) {
+      const ang = Math.atan2(phys.vy, phys.vx) * 180 / Math.PI + 180;
+      const len = clampNum((speed - 2.0) * 1.9, 0, 36);
+      el.carSpeedlines.style.transform = `translate3d(${phys.x.toFixed(1)}px, ${phys.y.toFixed(1)}px, 0) rotate(${ang.toFixed(1)}deg)`;
+      el.carSl1.style.width = `${(len * 0.72).toFixed(1)}px`;
+      el.carSl2.style.width = `${len.toFixed(1)}px`;
+      el.carSl3.style.width = `${(len * 0.58).toFixed(1)}px`;
+      el.carSpeedlines.style.opacity = clampNum((speed - 2.0) / 10, 0, 0.85).toFixed(3);
+    } else {
+      el.carSpeedlines.style.opacity = '0';
+      el.carSl1.style.width = '0px';
+      el.carSl2.style.width = '0px';
+      el.carSl3.style.width = '0px';
+    }
+
+    // Orbiting target direction pointer pointing from carrier toward snap ghost
+    const { gx, gy } = getGhostScreenCenter();
+    const pdx = gx - phys.x;
+    const pdy = gy - phys.y;
+    const pDist = Math.hypot(pdx, pdy);
+    if (pDist > 42) {
+      const pAng = Math.atan2(pdy, pdx);
+      // Approximate perimeter point clearing expanded fins (110×28)
+      const ox = Math.cos(pAng) * 110;
+      const oy = Math.sin(pAng) * 28;
+      el.carPointer.classList.add('visible');
+      el.carPointer.style.transform = `translate3d(${(phys.x + ox).toFixed(1)}px, ${(phys.y + oy).toFixed(1)}px, 0) rotate(${(pAng * 180 / Math.PI).toFixed(1)}deg)`;
+    } else {
+      el.carPointer.classList.remove('visible');
+    }
+  }
+
+  function renderTensionBridge(mon, dock, offset, pull) {
+    if (state.reducedMotion || pull <= 0.4) {
+      el.tensionBridge.classList.remove('visible');
+      el.shell.style.transform = '';
+      return;
+    }
+    if (el.tensionBridge.parentElement !== mon.workEl) mon.workEl.appendChild(el.tensionBridge);
+    const sz = DIMS[dock].standby;
+    const horiz = isHoriz(dock);
+    const ratio = clampNum(pull / 9, 0, 1);
+    const tbColor = ratio > 0.75 ? '#F6540E' : signalHex();
+    el.tensionBridge.style.setProperty('--tb-color', tbColor);
+    el.tensionBridge.classList.add('visible');
+    el.tensionBridge.classList.toggle('vertical-bridge', horiz);
+    el.tensionBridge.style.left = '';
+    el.tensionBridge.style.right = '';
+    el.tensionBridge.style.top = '';
+    el.tensionBridge.style.bottom = '';
+    el.tensionBridge.style.width = '';
+    el.tensionBridge.style.height = '';
+
+    const b1 = el.tensionBridge.children[0];
+    const b2 = el.tensionBridge.children[1];
+
+    if (dock === 'right') {
+      el.shell.style.transform = `translate3d(${(-pull).toFixed(1)}px, 0, 0)`;
+      el.tensionBridge.style.right = '0px';
+      el.tensionBridge.style.top = `${offset}px`;
+      el.tensionBridge.style.width = `${pull.toFixed(1)}px`;
+      el.tensionBridge.style.height = `${sz.h}px`;
+      b1.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.3)}px;height:2px;`;
+      b2.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.7)}px;height:2px;`;
+    } else if (dock === 'left') {
+      el.shell.style.transform = `translate3d(${pull.toFixed(1)}px, 0, 0)`;
+      el.tensionBridge.style.left = '0px';
+      el.tensionBridge.style.top = `${offset}px`;
+      el.tensionBridge.style.width = `${pull.toFixed(1)}px`;
+      el.tensionBridge.style.height = `${sz.h}px`;
+      b1.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.3)}px;height:2px;`;
+      b2.style.cssText = `left:0;right:0;top:${Math.round(sz.h * 0.7)}px;height:2px;`;
+    } else if (dock === 'top') {
+      el.shell.style.transform = `translate3d(0, ${pull.toFixed(1)}px, 0)`;
+      el.tensionBridge.style.top = '0px';
+      el.tensionBridge.style.left = `${offset}px`;
+      el.tensionBridge.style.width = `${sz.w}px`;
+      el.tensionBridge.style.height = `${pull.toFixed(1)}px`;
+      b1.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.3)}px;width:2px;`;
+      b2.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.7)}px;width:2px;`;
+    } else {
+      el.shell.style.transform = `translate3d(0, ${(-pull).toFixed(1)}px, 0)`;
+      el.tensionBridge.style.bottom = '0px';
+      el.tensionBridge.style.left = `${offset}px`;
+      el.tensionBridge.style.width = `${sz.w}px`;
+      el.tensionBridge.style.height = `${pull.toFixed(1)}px`;
+      b1.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.3)}px;width:2px;`;
+      b2.style.cssText = `top:0;bottom:0;left:${Math.round(sz.w * 0.7)}px;width:2px;`;
+    }
+  }
+
+  function physicsTick(now) {
+    phys.rafId = 0;
+    if (!state.dragging) return;
+
+    const rawDt = phys.lastTs ? (now - phys.lastTs) : 16.67;
+    const dt = clampNum(rawDt, 4, 40);
+    phys.lastTs = now;
+
+    if (state.phase === 'detached') {
+      if (state.reducedMotion) {
+        phys.x = phys.targetX;
+        phys.y = phys.targetY;
+        phys.vx = 0;
+        phys.vy = 0;
+        phys.rot = 0;
+        phys.skewX = 0;
+      } else {
+        const alpha = 1 - Math.exp(-dt * 0.028);
+        const nx = phys.x + (phys.targetX - phys.x) * alpha;
+        const ny = phys.y + (phys.targetY - phys.y) * alpha;
+        const scaleDt = 16.67 / dt;
+        const instVx = (nx - phys.x) * scaleDt;
+        const instVy = (ny - phys.y) * scaleDt;
+        phys.vx = phys.vx * 0.45 + instVx * 0.55;
+        phys.vy = phys.vy * 0.45 + instVy * 0.55;
+        phys.x = nx;
+        phys.y = ny;
+
+        const speed = Math.hypot(phys.vx, phys.vy);
+        const tRot = speed < 0.25 ? 0 : clampNum(phys.vx * 0.6, -10, 10);
+        const tSkew = speed < 0.25 ? 0 : clampNum(-phys.vx * 0.42, -8, 8);
+        phys.rot += (tRot - phys.rot) * 0.28;
+        phys.skewX += (tSkew - phys.skewX) * 0.28;
+        if (Math.abs(phys.rot) < 0.04) phys.rot = 0;
+        if (Math.abs(phys.skewX) < 0.04) phys.skewX = 0;
+
+        phys.trail.push({ x: phys.x, y: phys.y, rot: phys.rot, skewX: phys.skewX });
+        if (phys.trail.length > 8) phys.trail.shift();
+      }
+      applyCarrierFrame(now, Math.hypot(phys.vx, phys.vy));
+    } else if (state.phase === 'rail') {
+      const mon = getMon(state.targetMonId);
+      const dock = state.targetDock;
+      if (state.reducedMotion) {
+        phys.railOffset = phys.railTargetOffset;
+        phys.railVel = 0;
+        phys.railPull = 0;
+      } else {
+        const a = 1 - Math.exp(-dt * 0.032);
+        const nextOff = phys.railOffset + (phys.railTargetOffset - phys.railOffset) * a;
+        phys.railVel = phys.railVel * 0.5 + (nextOff - phys.railOffset) * (16.67 / dt) * 0.5;
+        phys.railOffset = nextOff;
+        phys.railPull += (phys.railTargetPull - phys.railPull) * 0.34;
+        if (Math.abs(phys.railVel) < 0.08) phys.railVel = 0;
+      }
+      renderRailAndTag(mon, dock, Math.round(phys.railOffset), phys.railSnappedPct, phys.railVel);
+      renderTensionBridge(mon, dock, Math.round(phys.railOffset), phys.railPull);
+    }
+
+    phys.rafId = requestAnimationFrame(physicsTick);
+  }
+
+  function ensurePhysicsLoop() {
+    if (!state.dragging) return;
+    if (!phys.rafId) {
+      phys.lastTs = performance.now();
+      phys.rafId = requestAnimationFrame(physicsTick);
+    }
+  }
+
+  function renderRailAndTag(mon, dock, offset, snappedPct, axisVel) {
+    if (el.rail.parentElement !== mon.workEl) mon.workEl.appendChild(el.rail);
+    if (el.clampStop.parentElement !== mon.workEl) mon.workEl.appendChild(el.clampStop);
+    if (el.coordTag.parentElement !== mon.workEl) mon.workEl.appendChild(el.coordTag);
+
+    const sz = DIMS[dock].standby;
+    const horiz = isHoriz(dock);
+    const maxOff = getMaxOffset(mon, dock, 'standby');
+    const v = axisVel || 0;
+
+    el.rail.classList.add('visible');
+    el.rail.classList.toggle('vertical', !horiz);
+    el.rail.classList.toggle('horizontal', horiz);
+    el.rail.style.left = '';
+    el.rail.style.right = '';
+    el.rail.style.top = '';
+    el.rail.style.bottom = '';
+    el.rail.style.width = '';
+    el.rail.style.height = '';
+
+    if (!horiz) {
+      const top = Math.max(0, offset - 72);
+      const bot = Math.min(mon.workH, offset + sz.h + 72);
+      el.rail.style.top = `${top}px`;
+      el.rail.style.height = `${bot - top}px`;
+      el.rail.style.width = '6px';
+      if (dock === 'right') el.rail.style.right = '0px';
+      else el.rail.style.left = '0px';
+
+      el.railActive.style.left = '1px';
+      el.railActive.style.width = '2px';
+      el.railActive.style.top = `${offset - top}px`;
+      el.railActive.style.height = `${sz.h}px`;
+
+      // Motion wake streak opposite axis velocity
+      if (!state.reducedMotion && Math.abs(v) > 0.6) {
+        const wakeLen = clampNum(Math.abs(v) * 2.2, 0, 56);
+        el.railWake.style.left = '1px';
+        el.railWake.style.width = '2px';
+        el.railWake.style.height = `${wakeLen.toFixed(1)}px`;
+        el.railWake.style.top = v > 0
+          ? `${Math.max(0, (offset - top) - wakeLen).toFixed(1)}px`
+          : `${((offset - top) + sz.h).toFixed(1)}px`;
+        el.railWake.style.opacity = clampNum(Math.abs(v) / 14, 0, 0.72).toFixed(3);
+      } else {
+        el.railWake.style.opacity = '0';
+      }
+
+      // Reference notches at 25/50/75%
+      for (const [node, pct] of [[el.n25, 25], [el.n50, 50], [el.n75, 75]]) {
+        const y = Math.round(maxOff * pct / 100 + sz.h * 0.5) - top;
+        if (y >= 0 && y <= bot - top) {
+          node.style.display = 'block';
+          node.style.top = `${y - 4}px`;
+          node.style.left = dock === 'right' ? '-6px' : '6px';
+          node.style.borderTop = '4px solid transparent';
+          node.style.borderBottom = '4px solid transparent';
+          node.style.borderLeft = dock === 'right' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none';
+          node.style.borderRight = dock === 'left' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none';
+          node.classList.toggle('is-snapped', snappedPct === pct);
+        } else {
+          node.style.display = 'none';
+        }
+      }
+    } else {
+      const left = Math.max(0, offset - 72);
+      const right = Math.min(mon.workW, offset + sz.w + 72);
+      el.rail.style.left = `${left}px`;
+      el.rail.style.width = `${right - left}px`;
+      el.rail.style.height = '6px';
+      if (dock === 'top') el.rail.style.top = '0px';
+      else el.rail.style.bottom = '0px';
+
+      el.railActive.style.top = '1px';
+      el.railActive.style.height = '2px';
+      el.railActive.style.left = `${offset - left}px`;
+      el.railActive.style.width = `${sz.w}px`;
+
+      // Motion wake streak opposite axis velocity
+      if (!state.reducedMotion && Math.abs(v) > 0.6) {
+        const wakeLen = clampNum(Math.abs(v) * 2.2, 0, 56);
+        el.railWake.style.top = '1px';
+        el.railWake.style.height = '2px';
+        el.railWake.style.width = `${wakeLen.toFixed(1)}px`;
+        el.railWake.style.left = v > 0
+          ? `${Math.max(0, (offset - left) - wakeLen).toFixed(1)}px`
+          : `${((offset - left) + sz.w).toFixed(1)}px`;
+        el.railWake.style.opacity = clampNum(Math.abs(v) / 14, 0, 0.72).toFixed(3);
+      } else {
+        el.railWake.style.opacity = '0';
+      }
+
+      for (const [node, pct] of [[el.n25, 25], [el.n50, 50], [el.n75, 75]]) {
+        const x = Math.round(maxOff * pct / 100 + sz.w * 0.5) - left;
+        if (x >= 0 && x <= right - left) {
+          node.style.display = 'block';
+          node.style.left = `${x - 4}px`;
+          node.style.top = dock === 'top' ? '6px' : '-6px';
+          node.style.borderLeft = '4px solid transparent';
+          node.style.borderRight = '4px solid transparent';
+          node.style.borderTop = dock === 'top' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none';
+          node.style.borderBottom = dock === 'bottom' ? `5px solid ${snappedPct === pct ? signalHex() : '#111315'}` : 'none';
+          node.classList.toggle('is-snapped', snappedPct === pct);
+        } else {
+          node.style.display = 'none';
+        }
+      }
+    }
+
+    // Clamp MAX hard-stop indicator when 安全区钳制 is enabled
+    if (!state.freeDock) {
+      const safeMax = getClampSafeMax(mon, dock);
+      el.clampStop.classList.add('visible');
+      el.clampStop.style.left = '';
+      el.clampStop.style.right = '';
+      el.clampStop.style.top = '';
+      el.clampStop.style.bottom = '';
+      if (!horiz) {
+        const stopY = safeMax + sz.h;
+        el.clampStop.style.top = `${Math.min(mon.workH - 14, stopY)}px`;
+        el.clampStop.style[dock === 'right' ? 'right' : 'left'] = '2px';
+        el.clampStop.style.flexDirection = dock === 'right' ? 'row-reverse' : 'row';
+        el.clampStopBar.style.width = '30px';
+        el.clampStopBar.style.height = '6px';
+      } else {
+        const stopX = safeMax + sz.w;
+        el.clampStop.style.left = `${Math.min(mon.workW - 44, stopX)}px`;
+        el.clampStop.style[dock === 'top' ? 'top' : 'bottom'] = '2px';
+        el.clampStop.style.flexDirection = 'column';
+        el.clampStopBar.style.width = '6px';
+        el.clampStopBar.style.height = '26px';
+      }
+    } else {
+      el.clampStop.classList.remove('visible');
+    }
+
+    // Inline coordinate tag (shifts slightly away with tension pull)
+    const pullShift = state.reducedMotion ? 0 : phys.railPull;
+    const axisLabel = horiz ? `X:${offset}` : `Y:${offset}`;
+    el.coordText.textContent = `DOCK:${DOCK_CODE[dock]} · ${axisLabel} · ${mon.label}`;
+    el.coordSnap.textContent = snappedPct ? `· ${snappedPct}%` : '';
+    el.coordTag.classList.add('visible');
+    el.coordTag.style.left = '';
+    el.coordTag.style.right = '';
+    el.coordTag.style.top = '';
+    el.coordTag.style.bottom = '';
+    if (dock === 'right') {
+      el.coordTag.style.right = `${Math.round(sz.w + 10 + pullShift)}px`;
+      el.coordTag.style.top = `${Math.max(6, Math.min(mon.workH - 28, offset + Math.round((sz.h - 22) * 0.5)))}px`;
+    } else if (dock === 'left') {
+      el.coordTag.style.left = `${Math.round(sz.w + 10 + pullShift)}px`;
+      el.coordTag.style.top = `${Math.max(6, Math.min(mon.workH - 28, offset + Math.round((sz.h - 22) * 0.5)))}px`;
+    } else if (dock === 'top') {
+      el.coordTag.style.top = `${Math.round(sz.h + 10 + pullShift)}px`;
+      el.coordTag.style.left = `${Math.max(6, Math.min(mon.workW - 154, offset + 12))}px`;
+    } else {
+      el.coordTag.style.bottom = `${Math.round(sz.h + 10 + pullShift)}px`;
+      el.coordTag.style.left = `${Math.max(6, Math.min(mon.workW - 154, offset + 12))}px`;
+    }
+  }
+
+  function renderGhostAndCarrier(mon, dock, offset, clientX, clientY, targetChanged) {
+    if (el.ghost.parentElement !== mon.workEl) mon.workEl.appendChild(el.ghost);
+    if (el.seamBadge.parentElement !== mon.workEl) mon.workEl.appendChild(el.seamBadge);
+
+    const sz = DIMS[dock].standby;
+    el.ghost.classList.add('visible');
+    el.ghost.dataset.dock = dock;
+    el.ghost.style.width = `${sz.w}px`;
+    el.ghost.style.height = `${sz.h}px`;
+    el.ghost.style.left = '';
+    el.ghost.style.right = '';
+    el.ghost.style.top = '';
+    el.ghost.style.bottom = '';
+
+    if (dock === 'right') { el.ghost.style.right = '0px'; el.ghost.style.top = `${offset}px`; }
+    else if (dock === 'left') { el.ghost.style.left = '0px'; el.ghost.style.top = `${offset}px`; }
+    else if (dock === 'top') { el.ghost.style.top = '0px'; el.ghost.style.left = `${offset}px`; }
+    else { el.ghost.style.bottom = '0px'; el.ghost.style.left = `${offset}px`; }
+
+    if (isHoriz(dock)) {
+      el.ghostCode.textContent = `SNAP:${DOCK_CODE[dock]} ${DOCK_ARROW[dock]} X:${offset}`;
+    } else {
+      el.ghostCode.innerHTML = `${DOCK_CODE[dock]}<br>${DOCK_ARROW[dock]}<br>${offset}`;
+    }
+
+    if (targetChanged) {
+      el.ghostReticles.classList.remove('is-locked-steady');
+      void el.ghostReticles.offsetWidth;
+      el.ghostReticles.classList.add('is-locked-steady');
+    } else if (!el.ghostReticles.classList.contains('is-locked-steady')) {
+      el.ghostReticles.classList.add('is-locked-steady');
+    }
+
+    // M2 top-edge anti-cross-screen seam badge
+    if (mon.id === 'm2' && dock === 'top') {
+      el.seamBadge.classList.add('visible');
+      el.seamBadge.style.top = `${sz.h + 10}px`;
+      el.seamBadge.style.left = `${Math.max(6, Math.min(mon.workW - 140, offset))}px`;
+    } else {
+      el.seamBadge.classList.remove('visible');
+    }
+
+    // Kinetic carrier overlays (position & tilt driven by 60fps physicsTick)
+    el.carrier.dataset.targetDock = dock;
+    el.carGhost1.dataset.targetDock = dock;
+    el.carGhost2.dataset.targetDock = dock;
+    if (targetChanged && (state.carrierShape === 'layered' || state.carrierShape === 'dart') && !state.reducedMotion) {
+      restartAnim(el.carSheen, 'play-detach-sheen');
+    }
+    el.carrier.classList.add('visible');
+    el.carGhost1.classList.add('visible');
+    el.carGhost2.classList.add('visible');
+    el.carSpeedlines.classList.add('visible');
+    phys.targetX = clientX;
+    phys.targetY = clientY;
+    updateCarrierPreview(mon, dock, offset);
+    if (state.reducedMotion) {
+      phys.x = clientX;
+      phys.y = clientY;
+      applyCarrierFrame(performance.now(), 0);
+    }
+    ensurePhysicsLoop();
+  }
+
+  function updateTelemetry() {
+    const pLabel = state.phase === 'idle' ? 'IDLE' : (state.phase === 'rail' ? 'RAIL' : 'DETACHED');
+    el.telePhase.textContent = pLabel;
+    el.telePhasePill.classList.toggle('is-rail', state.phase === 'rail');
+    el.telePhasePill.classList.toggle('is-detached', state.phase === 'detached');
+
+    const activeMon = state.dragging ? state.targetMonId : state.monId;
+    const activeDock = state.dragging ? state.targetDock : state.dock;
+    const activeOff = state.dragging ? state.targetOffset : state.offset;
+    el.teleMon.textContent = activeMon.toUpperCase();
+    el.teleDock.textContent = DOCK_CODE[activeDock];
+    el.telePos.textContent = `${isHoriz(activeDock) ? 'X' : 'Y'}:${activeOff}`;
+  }
+
+  function applyRestingView() {
+    const want = state.tone === 'standby' ? 'silent' : 'standby';
+    state.view = want;
+    mountShell(getMon(state.monId), state.dock, state.offset, want);
+    updateTelemetry();
+  }
+
+  function cancelDrag() {
+    if (!state.dragging) return;
+    state.dragging = false;
+    state.pointerDown = false;
+    state.phase = 'idle';
+    hideOverlays();
+    el.shell.classList.remove('is-dragging', 'is-detached-hidden');
+    el.shell.classList.add('is-settling');
+    state.monId = state.origMonId;
+    state.dock = state.origDock;
+    state.offset = state.origOffset;
+    const restView = state.tone === 'standby' ? 'silent' : 'standby';
+    state.view = restView;
+    mountShell(getMon(state.monId), state.dock, state.offset, restView);
+    window.setTimeout(() => el.shell.classList.remove('is-settling'), 200);
+    el.teleHint.textContent = '已取消拖动并回到原位';
+    updateTelemetry();
+  }
+
+  function commitDrop() {
+    const switchedEdge = state.targetMonId !== state.origMonId || state.targetDock !== state.origDock;
+    state.monId = state.targetMonId;
+    state.dock = state.targetDock;
+    state.offset = state.targetOffset;
+    state.dragging = false;
+    state.phase = 'idle';
+
+    hideOverlays();
+    el.shell.classList.remove('is-dragging', 'is-detached-hidden');
+
+    // In 0-unread mode, briefly show Standby to confirm landing then retract to Silent
+    window.clearTimeout(state.silentHoldTimer);
+    if (state.tone === 'standby') {
+      state.view = 'standby';
+      mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+      state.silentHoldTimer = window.setTimeout(() => {
+        if (!state.dragging && state.tone === 'standby' && state.view === 'standby') {
+          state.view = 'silent';
+          mountShell(getMon(state.monId), state.dock, state.offset, 'silent');
+        }
+      }, 800);
+    } else {
+      state.view = 'standby';
+      mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+    }
+
+    if (switchedEdge) {
+      restartAnim(el.shell, 'play-drop-wipe');
+      restartAnim(el.shell, 'play-sheen');
+      restartAnim(el.shellReticles, 'is-pulse-once');
+      el.teleHint.textContent = `已吸附到 ${state.monId.toUpperCase()} · DOCK:${DOCK_CODE[state.dock]} · ${isHoriz(state.dock) ? 'X' : 'Y'}:${state.offset}`;
+    } else {
+      restartAnim(el.shellReticles, 'is-pulse-once');
+      el.teleHint.textContent = `已微调位置 → ${isHoriz(state.dock) ? 'X' : 'Y'}:${state.offset}`;
+    }
+    updateTelemetry();
+  }
+
+  /* =====================================================================
+   *  Pointer Events (with exact .desktop-work coordinate conversion)
+   * ===================================================================== */
+  el.shell.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const inHeader = Boolean(e.target.closest('#exp-header'));
+    if (state.view === 'expanded' && !(state.dragHeader && inHeader)) {
+      return;
+    }
+    state.pointerDown = true;
+    state.pointerId = e.pointerId;
+    state.downFromHeader = state.view === 'expanded' && inHeader;
+    state.downClientX = e.clientX;
+    state.downClientY = e.clientY;
+    state.origMonId = state.monId;
+    state.origDock = state.dock;
+    state.origOffset = state.offset;
+    state.targetMonId = state.monId;
+    state.targetDock = state.dock;
+    state.targetOffset = state.offset;
+
+    const mon = getMon(state.monId);
+    const { mx, my } = clientToMonCoords(e.clientX, e.clientY, mon);
+    state.grabAlongOffset = isHoriz(state.dock) ? (mx - state.offset) : (my - state.offset);
+    if (state.view === 'expanded') {
+      const sz = DIMS[state.dock].standby;
+      state.grabAlongOffset = (isHoriz(state.dock) ? sz.w : sz.h) * 0.5;
+    }
+
+    el.shell.setPointerCapture(e.pointerId);
+  });
+
+  el.shell.addEventListener('pointermove', (e) => {
+    if (!state.pointerDown || e.pointerId !== state.pointerId) return;
+    const dist = Math.hypot(e.clientX - state.downClientX, e.clientY - state.downClientY);
+    const threshold = state.downFromHeader ? 8 : 6;
+
+    if (!state.dragging) {
+      if (dist < threshold) return;
+      state.dragging = true;
+      state.suppressNextClick = true;
+      window.clearTimeout(state.silentHoldTimer);
+      state.view = 'standby';
+      el.shell.dataset.state = 'standby';
+      el.shell.classList.add('is-dragging');
+      state.phase = 'rail';
+      phys.railOffset = state.origOffset;
+      phys.railTargetOffset = state.origOffset;
+      phys.railPull = 0;
+      phys.railTargetPull = 0;
+      el.teleHint.textContent = '沿边拖动微调；拉离边缘 ≥56px 换边/跨屏 · Esc / 右键取消';
+      ensurePhysicsLoop();
+    }
+
+    const hit = hitMonitorByClient(e.clientX, e.clientY);
+    const { mx, my } = clientToMonCoords(e.clientX, e.clientY, hit.mon);
+    const origMon = getMon(state.origMonId);
+    const prevMon = state.targetMonId;
+    const prevDock = state.targetDock;
+
+    // Two-stage drag with hysteresis + detach pop launch from slider edge
+    const sameMon = hit.mon.id === origMon.id;
+    const dOrig = sameMon ? perpDistToEdge(mx, my, origMon, state.origDock) : Infinity;
+
+    if (state.phase === 'rail' && (!sameMon || dOrig >= DETACH_PX)) {
+      const sr = el.shell.getBoundingClientRect();
+      phys.x = sr.left + sr.width * 0.5;
+      phys.y = sr.top + sr.height * 0.5;
+      phys.vx = 0;
+      phys.vy = 0;
+      phys.rot = 0;
+      phys.skewX = 0;
+      phys.trail.length = 0;
+      phys.detachStart = performance.now();
+      phys.railPull = 0;
+      phys.railTargetPull = 0;
+      el.shell.style.transform = '';
+      if (!state.reducedMotion) {
+        restartAnim(el.carSheen, 'play-detach-sheen');
+      }
+      state.phase = 'detached';
+      el.shell.classList.add('is-detached-hidden');
+      el.rail.classList.remove('visible');
+      el.tensionBridge.classList.remove('visible');
+      el.clampStop.classList.remove('visible');
+      el.coordTag.classList.remove('visible');
+    } else if (state.phase === 'detached' && sameMon && dOrig < REATTACH_PX) {
+      state.phase = 'rail';
+      el.shell.classList.remove('is-detached-hidden');
+      el.carrier.classList.remove('visible');
+      el.carGhost1.classList.remove('visible');
+      el.carGhost2.classList.remove('visible');
+      el.carSpeedlines.classList.remove('visible');
+      el.carPointer.classList.remove('visible');
+      el.ghost.classList.remove('visible');
+      el.seamBadge.classList.remove('visible');
+    }
+
+    if (state.phase === 'rail') {
+      const dock = state.origDock;
+      const raw = isHoriz(dock) ? (mx - state.grabAlongOffset) : (my - state.grabAlongOffset);
+      const res = clampAndMagnet(raw, origMon, dock, true);
+      state.targetMonId = origMon.id;
+      state.targetDock = dock;
+      state.targetOffset = res.offset;
+      state.snappedPct = res.snappedPct;
+      phys.railTargetOffset = res.offset;
+      phys.railSnappedPct = res.snappedPct;
+      phys.railTargetPull = state.reducedMotion ? 0 : clampNum((dOrig - 14) / (DETACH_PX - 14), 0, 1) * 9;
+      mountShell(origMon, dock, res.offset, 'standby');
+      renderRailAndTag(origMon, dock, Math.round(phys.railOffset), res.snappedPct, phys.railVel);
+      renderTensionBridge(origMon, dock, Math.round(phys.railOffset), phys.railPull);
+      ensurePhysicsLoop();
+    } else {
+      const dock = nearestEdge(mx, my, hit.mon, state.targetDock);
+      const sz = DIMS[dock].standby;
+      const raw = isHoriz(dock) ? (mx - sz.w * 0.5) : (my - sz.h * 0.5);
+      const res = clampAndMagnet(raw, hit.mon, dock, false);
+      const changed = prevMon !== hit.mon.id || prevDock !== dock;
+      state.targetMonId = hit.mon.id;
+      state.targetDock = dock;
+      state.targetOffset = res.offset;
+      state.snappedPct = null;
+      renderGhostAndCarrier(hit.mon, dock, res.offset, e.clientX, e.clientY, changed);
+    }
+    updateTelemetry();
+  });
+
+  function finishPointer(e) {
+    if (!state.pointerDown || (e.pointerId !== undefined && e.pointerId !== state.pointerId)) return;
+    if (el.shell.hasPointerCapture(state.pointerId)) {
+      el.shell.releasePointerCapture(state.pointerId);
+    }
+    state.pointerDown = false;
+    state.pointerId = null;
+    if (state.dragging) {
+      commitDrop();
+    }
+  }
+  el.shell.addEventListener('pointerup', finishPointer);
+  el.shell.addEventListener('pointercancel', () => cancelDrag());
+
+  // Right-click & Escape cancel drag
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (state.dragging) cancelDrag();
+      else if (state.view === 'expanded') applyRestingView();
+    }
+  });
+  window.addEventListener('contextmenu', (e) => {
+    if (state.dragging) {
+      e.preventDefault();
+      cancelDrag();
+    }
+  });
+
+  // Click expand / collapse (suppressed after drag)
+  el.silentView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.suppressNextClick) { state.suppressNextClick = false; return; }
+    state.view = 'expanded';
+    mountShell(getMon(state.monId), state.dock, state.offset, 'expanded');
+    restartAnim(el.shell, 'play-drop-wipe');
+  });
+  el.standbyView.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.suppressNextClick) { state.suppressNextClick = false; return; }
+    state.view = 'expanded';
+    mountShell(getMon(state.monId), state.dock, state.offset, 'expanded');
+    restartAnim(el.shell, 'play-drop-wipe');
+  });
+  el.expHeader.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.suppressNextClick) { state.suppressNextClick = false; return; }
+    applyRestingView();
+  });
+  document.addEventListener('click', (e) => {
+    if (state.view === 'expanded' && !el.shell.contains(e.target) && !e.target.closest('#bench-header')) {
+      applyRestingView();
+    }
+  });
+
+  // Silent hover wake (with 320ms dwell on M2 top seam)
+  el.shell.addEventListener('mouseenter', () => {
+    if (state.dragging || state.view !== 'silent') return;
+    if (state.monId === 'm2' && state.dock === 'top') {
+      state.dwellStart = performance.now();
+      const tick = (now) => {
+        if (!state.dwellStart) return;
+        const p = Math.min(1, (now - state.dwellStart) / 320);
+        el.silentDwell.style.transform = `scaleX(${p.toFixed(3)})`;
+        if (p >= 1) {
+          state.dwellStart = 0;
+          el.silentDwell.style.transform = 'scaleX(0)';
+          state.view = 'standby';
+          mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+        } else {
+          state.dwellRaf = requestAnimationFrame(tick);
+        }
+      };
+      state.dwellRaf = requestAnimationFrame(tick);
+    } else {
+      state.view = 'standby';
+      mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+    }
+  });
+  el.shell.addEventListener('mouseleave', () => {
+    if (state.dwellStart) {
+      state.dwellStart = 0;
+      cancelAnimationFrame(state.dwellRaf);
+      el.silentDwell.style.transform = 'scaleX(0)';
+    }
+    if (!state.dragging && state.tone === 'standby' && state.view === 'standby') {
+      window.clearTimeout(state.silentHoldTimer);
+      state.silentHoldTimer = window.setTimeout(() => {
+        if (!state.dragging && state.tone === 'standby' && state.view === 'standby') {
+          state.view = 'silent';
+          mountShell(getMon(state.monId), state.dock, state.offset, 'silent');
+        }
+      }, 280);
+    }
+  });
+
+  /* =====================================================================
+   *  Control Bench Bindings
+   * ===================================================================== */
+  document.querySelectorAll('[data-shape-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.carrierShape = btn.dataset.shapeBtn;
+      document.querySelectorAll('[data-shape-btn]').forEach(b => b.classList.toggle('active', b === btn));
+      el.carrier.dataset.shape = state.carrierShape;
+      el.carGhost1.dataset.shape = state.carrierShape;
+      el.carGhost2.dataset.shape = state.carrierShape;
+      const labels = {
+        layered: '双层贴边翼：贴边侧平直对齐带刻痕 + 尾侧斜掠 + 双层视差',
+        dart: '平头梭翼：贴边侧宽幅平直缓冲面 + 45° 收肩 + 尾部推进片',
+      };
+      el.teleHint.textContent = labels[state.carrierShape] || '';
+    });
+  });
+
+  document.querySelectorAll('[data-display]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.displayMode = btn.dataset.display;
+      document.querySelectorAll('[data-display]').forEach(b => b.classList.toggle('active', b === btn));
+      el.stageSingle.style.display = state.displayMode === 'single' ? 'block' : 'none';
+      el.stageDual.style.display = state.displayMode === 'dual' ? 'block' : 'none';
+      if (state.displayMode === 'single') state.monId = 'm2';
+      const mon = getMon(state.monId);
+      state.offset = Math.min(state.offset, getMaxOffset(mon, state.dock, 'standby'));
+      mountShell(mon, state.dock, state.offset);
+      applyScale();
+      updateTelemetry();
+    });
+  });
+
+  document.querySelectorAll('[data-tone-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.tone = btn.dataset.toneBtn;
+      document.querySelectorAll('[data-tone-btn]').forEach(b => b.classList.remove('active', 'active-blue', 'active-gray'));
+      btn.classList.add(state.tone === 'caution' ? 'active' : (state.tone === 'unread' ? 'active-blue' : 'active-gray'));
+      updateToneVisuals();
+      applyRestingView();
+    });
+  });
+
+  document.getElementById('btn-free-dock').addEventListener('click', (e) => {
+    state.freeDock = !state.freeDock;
+    e.currentTarget.classList.toggle('active-blue', state.freeDock);
+    e.currentTarget.textContent = state.freeDock ? '全边自由停靠' : '安全区钳制';
+    const mon = getMon(state.monId);
+    state.offset = Math.min(state.offset, getMaxOffset(mon, state.dock, 'standby'));
+    mountShell(mon, state.dock, state.offset);
+    updateTelemetry();
+  });
+
+  document.getElementById('btn-drag-header').addEventListener('click', (e) => {
+    state.dragHeader = !state.dragHeader;
+    e.currentTarget.classList.toggle('active', state.dragHeader);
+    document.body.dataset.dragHeader = String(state.dragHeader);
+  });
+
+  document.getElementById('btn-bg').addEventListener('click', (e) => {
+    state.bg = state.bg === 'dark' ? 'light' : 'dark';
+    el.scaler.dataset.bg = state.bg;
+    e.currentTarget.textContent = state.bg === 'dark' ? '深色壁纸' : '浅色窗口';
+  });
+
+  document.getElementById('sel-speed').addEventListener('change', (e) => {
+    state.motionScale = Number(e.target.value) || 1;
+    el.root.style.setProperty('--motion-scale', String(state.motionScale));
+  });
+
+  document.getElementById('btn-reduced').addEventListener('click', (e) => {
+    state.reducedMotion = !state.reducedMotion;
+    e.currentTarget.classList.toggle('active', state.reducedMotion);
+    el.root.dataset.reducedMotion = String(state.reducedMotion);
+  });
+
+  window.addEventListener('resize', applyScale);
+
+  // Init
+  updateToneVisuals();
+  mountShell(getMon(state.monId), state.dock, state.offset, 'standby');
+  applyScale();
+  updateTelemetry();
+})();
+</script>
+</body>
+</html>
