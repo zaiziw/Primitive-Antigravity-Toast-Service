@@ -3,7 +3,6 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -20,11 +19,6 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_K,
-    VK_RETURN,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
@@ -432,9 +426,10 @@ pub fn rect_intersects_any_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
     false
 }
 
-struct WindowCandidate {
-    hwnd: HWND,
-    title: String,
+#[derive(Debug, Clone)]
+pub(crate) struct WindowCandidate {
+    pub hwnd: HWND,
+    pub title: String,
 }
 
 struct EnumWindowsCtx {
@@ -512,93 +507,7 @@ pub fn sanitize_jump_query(raw: &str) -> Option<String> {
     }
 }
 
-fn make_vk_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-    let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 };
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: scan,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    }
-}
-
-fn send_key_combo(modifier: VIRTUAL_KEY, key: VIRTUAL_KEY) {
-    let mod_down = [make_vk_input(modifier, KEYBD_EVENT_FLAGS(0))];
-    let key_down = [make_vk_input(key, KEYBD_EVENT_FLAGS(0))];
-    let key_up = [make_vk_input(key, KEYEVENTF_KEYUP)];
-    let mod_up = [make_vk_input(modifier, KEYEVENTF_KEYUP)];
-    unsafe {
-        let _ = SendInput(&mod_down, std::mem::size_of::<INPUT>() as i32);
-    }
-    thread::sleep(Duration::from_millis(12));
-    unsafe {
-        let _ = SendInput(&key_down, std::mem::size_of::<INPUT>() as i32);
-    }
-    thread::sleep(Duration::from_millis(18));
-    unsafe {
-        let _ = SendInput(&key_up, std::mem::size_of::<INPUT>() as i32);
-    }
-    thread::sleep(Duration::from_millis(12));
-    unsafe {
-        let _ = SendInput(&mod_up, std::mem::size_of::<INPUT>() as i32);
-    }
-}
-
-fn send_single_key(key: VIRTUAL_KEY) {
-    let down = [make_vk_input(key, KEYBD_EVENT_FLAGS(0))];
-    let up = [make_vk_input(key, KEYEVENTF_KEYUP)];
-    unsafe {
-        let _ = SendInput(&down, std::mem::size_of::<INPUT>() as i32);
-    }
-    thread::sleep(Duration::from_millis(30));
-    unsafe {
-        let _ = SendInput(&up, std::mem::size_of::<INPUT>() as i32);
-    }
-}
-
-fn send_unicode_text(text: &str) {
-    let mut events = Vec::with_capacity(text.len() * 2);
-    for code in text.encode_utf16() {
-        events.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: code,
-                    dwFlags: KEYEVENTF_UNICODE,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        });
-        events.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: code,
-                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        });
-    }
-    for chunk in events.chunks(16) {
-        unsafe {
-            let _ = SendInput(chunk, std::mem::size_of::<INPUT>() as i32);
-        }
-        thread::sleep(Duration::from_millis(6));
-    }
-}
-
-pub fn focus_antigravity_window(conversation_hint: Option<&str>) -> Option<HWND> {
+pub(crate) fn list_antigravity_windows() -> Vec<WindowCandidate> {
     let mut ctx = EnumWindowsCtx {
         candidates: Vec::new(),
     };
@@ -608,30 +517,38 @@ pub fn focus_antigravity_window(conversation_hint: Option<&str>) -> Option<HWND>
             LPARAM(&mut ctx as *mut _ as isize),
         );
     }
-    if ctx.candidates.is_empty() {
-        return None;
-    }
+    ctx.candidates
+}
 
-    let chosen = if let Some(hint) = conversation_hint.filter(|s| !s.is_empty()) {
+pub(crate) fn select_antigravity_window<'a>(
+    candidates: &'a [WindowCandidate],
+    conversation_hint: Option<&str>,
+) -> &'a WindowCandidate {
+    if let Some(hint) = conversation_hint.filter(|s| !s.is_empty()) {
         let hint_lower = hint.to_lowercase();
-        ctx.candidates
+        candidates
             .iter()
             .find(|c| c.title.to_lowercase().contains(&hint_lower))
-            .unwrap_or(&ctx.candidates[0])
+            .unwrap_or(&candidates[0])
     } else {
-        &ctx.candidates[0]
-    };
+        &candidates[0]
+    }
+}
 
+pub(crate) fn bring_window_to_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
     unsafe {
-        if IsIconic(chosen.hwnd).as_bool() {
-            let _ = ShowWindow(chosen.hwnd, SW_RESTORE);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         let fg = GetForegroundWindow();
-        if fg == chosen.hwnd {
-            return Some(chosen.hwnd);
+        if fg == hwnd {
+            return true;
         }
-        if SetForegroundWindow(chosen.hwnd).as_bool() {
-            return Some(chosen.hwnd);
+        if SetForegroundWindow(hwnd).as_bool() {
+            return true;
         }
         let fg_tid = if !fg.0.is_null() {
             GetWindowThreadProcessId(fg, None)
@@ -641,78 +558,63 @@ pub fn focus_antigravity_window(conversation_hint: Option<&str>) -> Option<HWND>
         let cur_tid = GetCurrentThreadId();
         if fg_tid != 0 && fg_tid != cur_tid {
             let _ = AttachThreadInput(cur_tid, fg_tid, true);
-            let ok = SetForegroundWindow(chosen.hwnd).as_bool();
+            let ok = SetForegroundWindow(hwnd).as_bool();
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
             if ok {
-                return Some(chosen.hwnd);
+                return true;
             }
         }
     }
-    None
+    false
+}
+
+pub fn focus_antigravity_window(conversation_hint: Option<&str>) -> Option<HWND> {
+    let candidates = list_antigravity_windows();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let chosen = select_antigravity_window(&candidates, conversation_hint);
+
+    if bring_window_to_foreground(chosen.hwnd) {
+        Some(chosen.hwnd)
+    } else {
+        None
+    }
 }
 
 pub fn jump_to_antigravity_conversation(
+    conversation_id: Option<&str>,
     conversation_hint: Option<&str>,
     auto_jump: bool,
     enter_delay_ms: u64,
 ) -> bool {
-    let Some(target_hwnd) = focus_antigravity_window(conversation_hint) else {
+    if list_antigravity_windows().is_empty() {
         return false;
-    };
-    if !auto_jump {
-        return true;
     }
-    let Some(query) = conversation_hint.and_then(sanitize_jump_query) else {
-        return true;
+    if !auto_jump {
+        return focus_antigravity_window(conversation_hint).is_some();
+    }
+
+    let target = crate::uia_jump::JumpTarget {
+        conversation_id: conversation_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        conversation_hint: conversation_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
     };
-    let enter_delay = enter_delay_ms.clamp(200, 5000);
-
+    let max_timeout_ms = enter_delay_ms.clamp(300, 3000);
     let seq = JUMP_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
-    let target_raw = target_hwnd.0 as isize;
+
     thread::spawn(move || {
-        let target = HWND(target_raw as *mut c_void);
-        let is_still_target = || unsafe {
-            JUMP_SEQ.load(Ordering::Acquire) == seq && GetForegroundWindow() == target
-        };
-
-        let mut focused = false;
-        for _ in 0..20 {
-            if JUMP_SEQ.load(Ordering::Acquire) != seq {
-                return;
-            }
-            if unsafe { GetForegroundWindow() == target } {
-                focused = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        if !focused {
+        if JUMP_SEQ.load(Ordering::Acquire) != seq {
             return;
         }
-
-        thread::sleep(Duration::from_millis(60));
-        if !is_still_target() {
-            return;
-        }
-        send_key_combo(VK_CONTROL, VK_K);
-
-        thread::sleep(Duration::from_millis(220));
-        if !is_still_target() {
-            return;
-        }
-        send_key_combo(VK_CONTROL, VK_A);
-
-        thread::sleep(Duration::from_millis(40));
-        if !is_still_target() {
-            return;
-        }
-        send_unicode_text(&query);
-
-        thread::sleep(Duration::from_millis(enter_delay));
-        if !is_still_target() {
-            return;
-        }
-        send_single_key(VK_RETURN);
+        let is_cancelled = || JUMP_SEQ.load(Ordering::Acquire) != seq;
+        let _ = crate::uia_jump::execute_jump_sync(&target, max_timeout_ms, &is_cancelled);
     });
 
     true

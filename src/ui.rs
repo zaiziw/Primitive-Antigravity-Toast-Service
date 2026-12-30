@@ -231,6 +231,7 @@ struct CardHit {
     kind: NotifKind,
     body: String,
     arrival_unix_secs: i64,
+    conversation_id: Option<String>,
     conversation_hint: Option<String>,
     copy_text: String,
     rect: RectF,
@@ -298,6 +299,7 @@ enum PendingActionKind {
     StandbyToSilentReveal,
     FinishPeekJump {
         key: String,
+        conversation_id: Option<String>,
         hint: Option<String>,
         body: String,
         kind: NotifKind,
@@ -310,6 +312,7 @@ enum PendingActionKind {
     },
     FinishExpandedJump {
         key: String,
+        conversation_id: Option<String>,
         hint: Option<String>,
         body: String,
         kind: NotifKind,
@@ -2234,7 +2237,7 @@ impl AppState {
         self.peek_locked_label = Some("LOCK");
         let now = Instant::now();
         self.peek_ribbon = Some(RibbonState {
-            text: "↵ CTRL+K // 正在跳转".to_string(),
+            text: "↵ DIRECT // 正在跳转".to_string(),
             text_rgb: if item.kind == NotifKind::Approval {
                 COL_YELLOW
             } else {
@@ -2254,6 +2257,7 @@ impl AppState {
             hold_ms,
             PendingActionKind::FinishPeekJump {
                 key: item.key,
+                conversation_id: item.conversation_id,
                 hint: item.conversation_hint,
                 body: item.body,
                 kind: item.kind,
@@ -2303,7 +2307,7 @@ impl AppState {
             }
         }
         self.peek_ribbon = Some(RibbonState {
-            text: "↵ CTRL+K // 正在跳转".to_string(),
+            text: "↵ DIRECT // 正在跳转".to_string(),
             text_rgb: if card.kind == NotifKind::Approval {
                 COL_YELLOW
             } else {
@@ -2322,6 +2326,7 @@ impl AppState {
             lock_ms,
             PendingActionKind::FinishExpandedJump {
                 key: card.key,
+                conversation_id: card.conversation_id,
                 hint: card.conversation_hint,
                 body: card.body,
                 kind: card.kind,
@@ -2427,6 +2432,7 @@ impl AppState {
         kind: NotifKind,
         body: &str,
         arrival: i64,
+        conv_id: Option<String>,
         hint: Option<String>,
     ) {
         if let Ok(mut guard) = self.shared.lock() {
@@ -2434,23 +2440,46 @@ impl AppState {
                 save_history(&guard.history);
             }
         }
-        let mut resolved_hint = hint;
-        if resolved_hint.is_none() && kind == NotifKind::Approval {
+        let mut resolved_id = conv_id.filter(|s| !s.trim().is_empty());
+        let mut resolved_hint = hint.filter(|s| !s.trim().is_empty());
+        if (resolved_id.is_none() || resolved_hint.is_none()) && kind == NotifKind::Approval {
             if let Some(m) = crate::transcript::resolve_approval_match(body, arrival) {
                 if let Ok(mut guard) = self.shared.lock() {
                     if guard.history.set_conversation_info(
                         key,
-                        Some(m.conversation_id),
+                        Some(m.conversation_id.clone()),
                         Some(m.hint.clone()),
                     ) {
                         save_history(&guard.history);
                     }
                 }
-                resolved_hint = Some(m.hint);
+                if resolved_id.is_none() {
+                    resolved_id = Some(m.conversation_id);
+                }
+                if resolved_hint.is_none() {
+                    resolved_hint = Some(m.hint);
+                }
+            }
+        } else if resolved_id.is_none() && kind == NotifKind::Finished {
+            if let Some(title) = resolved_hint.as_deref() {
+                if let Some(cid) =
+                    crate::transcript::resolve_finished_conversation_id(title, arrival)
+                {
+                    if let Ok(mut guard) = self.shared.lock() {
+                        if guard
+                            .history
+                            .set_conversation_info(key, Some(cid.clone()), None)
+                        {
+                            save_history(&guard.history);
+                        }
+                    }
+                    resolved_id = Some(cid);
+                }
             }
         }
         self.reload_items_cache();
         let _ = jump_to_antigravity_conversation(
+            resolved_id.as_deref(),
             resolved_hint.as_deref(),
             self.config.auto_jump_conversation,
             self.config.jump_enter_delay_ms,
@@ -2913,12 +2942,20 @@ impl AppState {
             }
             PendingActionKind::FinishPeekJump {
                 key,
+                conversation_id,
                 hint,
                 body,
                 kind,
                 arrival,
             } => {
-                self.perform_jump_and_mark_read(&key, kind, &body, arrival, hint);
+                self.perform_jump_and_mark_read(
+                    &key,
+                    kind,
+                    &body,
+                    arrival,
+                    conversation_id,
+                    hint,
+                );
                 if self.reduced_motion {
                     self.peek_ribbon = None;
                     self.peek_locked_label = None;
@@ -2964,12 +3001,20 @@ impl AppState {
             }
             PendingActionKind::FinishExpandedJump {
                 key,
+                conversation_id,
                 hint,
                 body,
                 kind,
                 arrival,
             } => {
-                self.perform_jump_and_mark_read(&key, kind, &body, arrival, hint);
+                self.perform_jump_and_mark_read(
+                    &key,
+                    kind,
+                    &body,
+                    arrival,
+                    conversation_id,
+                    hint,
+                );
                 if self.reduced_motion {
                     self.list_is_jumping = false;
                     self.reticles = None;
@@ -4142,7 +4187,7 @@ impl AppState {
                     0.9 * re,
                     COL_INK,
                 );
-                // Hover chip: ↵ Ctrl+K
+                // Hover chip: ↵ 直达
                 let chip_w = 56.0;
                 let chip = if is_left {
                     RectF::new(body_rect.l + 8.0, body_rect.b - 21.0, body_rect.l + 8.0 + chip_w, body_rect.b - 6.0)
@@ -4153,7 +4198,7 @@ impl AppState {
                 rt.FillRectangle(&chip.to_d2d(), brush);
                 brush.SetColor(&color_hex(COL_HAIRLINE, re));
                 rt.DrawRectangle(&chip.to_d2d(), brush, 1.0, None);
-                let hw: Vec<u16> = "↵ Ctrl+K".encode_utf16().collect();
+                let hw: Vec<u16> = "↵ 直达".encode_utf16().collect();
                 brush.SetColor(&color_hex(tone.signal_text_rgb(), re));
                 rt.DrawText(
                     &hw,
@@ -5247,6 +5292,7 @@ impl AppState {
                             kind: item.kind,
                             body: item.body.clone(),
                             arrival_unix_secs: item.arrival_unix_secs,
+                            conversation_id: item.conversation_id.clone(),
                             conversation_hint: item.conversation_hint.clone(),
                             copy_text,
                             rect: to_hit(card_rect),
@@ -5616,7 +5662,7 @@ impl AppState {
                         MF_UNCHECKED
                     },
                 CMD_TOGGLE_AUTO_JUMP,
-                w!("点击自动跳转对话 (Ctrl+K)"),
+                w!("点击自动跳转对话"),
             );
             let _ = AppendMenuW(
                 hmenu,

@@ -4,11 +4,13 @@ mod anim;
 mod model;
 mod transcript;
 mod ui;
+mod uia_jump;
 mod win_util;
 mod wpn;
 
 use chrono::Utc;
 use model::{format_relative_time, load_config, load_history, NotifKind};
+use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -104,6 +106,162 @@ fn run_check() -> i32 {
     }
 }
 
+fn flush_stdio() {
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct JumpTestArgs {
+    id: Option<String>,
+    hint: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+fn parse_jump_test_args(args: &[String]) -> Result<JumpTestArgs, String> {
+    let mut parsed = JumpTestArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--jump-test" {
+            i += 1;
+            continue;
+        }
+        if arg == "--id" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "Missing value for --id".to_string())?;
+            parsed.id = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--id=") {
+            parsed.id = Some(val.to_string());
+            i += 1;
+        } else if arg == "--hint" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "Missing value for --hint".to_string())?;
+            parsed.hint = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--hint=") {
+            parsed.hint = Some(val.to_string());
+            i += 1;
+        } else if arg == "--timeout" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "Missing value for --timeout".to_string())?;
+            let ms = val
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid --timeout value: {val}"))?;
+            parsed.timeout_ms = Some(ms);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--timeout=") {
+            let ms = val
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid --timeout value: {val}"))?;
+            parsed.timeout_ms = Some(ms);
+            i += 1;
+        } else {
+            return Err(format!("Unknown argument for --jump-test: {arg}"));
+        }
+    }
+    Ok(parsed)
+}
+
+fn run_jump_test(args: &[String]) -> i32 {
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+
+    let parsed = match parse_jump_test_args(args) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("Usage: agy-notif-bar.exe --jump-test [--id <uuid>] [--hint <title>] [--timeout <ms>]");
+            flush_stdio();
+            return 2;
+        }
+    };
+
+    let cfg = load_config();
+    let max_timeout_ms = parsed
+        .timeout_ms
+        .unwrap_or(cfg.jump_enter_delay_ms)
+        .clamp(300, 3000);
+
+    let target = if parsed.id.is_some() || parsed.hint.is_some() {
+        uia_jump::JumpTarget {
+            conversation_id: parsed
+                .id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            conversation_hint: parsed
+                .hint
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        }
+    } else {
+        match wpn::fetch_notifications() {
+            Ok(items) => {
+                let Some(latest) = items.into_iter().find(|i| i.is_antigravity()) else {
+                    eprintln!("No Antigravity notifications found in wpndatabase.db");
+                    flush_stdio();
+                    return 1;
+                };
+                let hint = latest
+                    .conversation_hint
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        let t = latest.title.trim();
+                        if t.is_empty() {
+                            None
+                        } else {
+                            Some(t.to_string())
+                        }
+                    });
+                uia_jump::JumpTarget {
+                    conversation_id: latest
+                        .conversation_id
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    conversation_hint: hint,
+                }
+            }
+            Err(err) => {
+                eprintln!("Failed to read wpndatabase.db: {err}");
+                flush_stdio();
+                return 1;
+            }
+        }
+    };
+
+    println!(
+        "Jump target: id={} | hint={} | max_timeout={}ms",
+        target.conversation_id.as_deref().unwrap_or("<none>"),
+        target.conversation_hint.as_deref().unwrap_or("<none>"),
+        max_timeout_ms
+    );
+    let report = uia_jump::execute_jump_sync_with_report(&target, max_timeout_ms, &|| false);
+    println!("Jump outcome: {}", report.outcome);
+    println!(
+        "Jump trace: tier1={}ms | tier15={}ms ({} groups) | tier2_discover={}ms | tier2_open={}ms (reused={}, via_focus={}) | tier2_poll={}ms ({} iters)",
+        report.trace.tier1_ms,
+        report.trace.tier15_ms,
+        report.trace.tier15_groups_checked,
+        report.trace.tier2_discover_ms,
+        report.trace.tier2_open_ms,
+        report.trace.palette_reused,
+        report.trace.palette_via_focus,
+        report.trace.tier2_poll_ms,
+        report.trace.tier2_poll_iters
+    );
+    flush_stdio();
+
+    match report.outcome {
+        uia_jump::JumpOutcome::WindowNotFound => 1,
+        _ => 0,
+    }
+}
+
 fn install_panic_hook() {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -135,8 +293,14 @@ fn install_panic_hook() {
 fn main() {
     install_panic_hook();
 
-    if std::env::args().any(|a| a == "--check") {
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    if cli_args.iter().any(|a| a == "--check") {
         let code = run_check();
+        flush_stdio();
+        std::process::exit(code);
+    }
+    if cli_args.iter().any(|a| a == "--jump-test") {
+        let code = run_jump_test(&cli_args);
         std::process::exit(code);
     }
 
@@ -158,4 +322,40 @@ fn main() {
     let stop_flag = Arc::new(AtomicBool::new(false));
 
     let _ = ui::run(config, shared, force_refresh, stop_flag);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_jump_test_args_supports_flag_and_equals_forms() {
+        let args: Vec<String> = vec![
+            "--jump-test".into(),
+            "--id".into(),
+            "11111111-2222-3333-4444-555555555555".into(),
+            "--hint=PATS UIA 快速跳转改造".into(),
+            "--timeout".into(),
+            "800".into(),
+        ];
+        assert_eq!(
+            parse_jump_test_args(&args),
+            Ok(JumpTestArgs {
+                id: Some("11111111-2222-3333-4444-555555555555".into()),
+                hint: Some("PATS UIA 快速跳转改造".into()),
+                timeout_ms: Some(800),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_jump_test_args_defaults_empty_and_rejects_bad_flags() {
+        assert_eq!(
+            parse_jump_test_args(&["--jump-test".into()]),
+            Ok(JumpTestArgs::default())
+        );
+        assert!(parse_jump_test_args(&["--jump-test".into(), "--id".into()]).is_err());
+        assert!(parse_jump_test_args(&["--jump-test".into(), "--timeout=abc".into()]).is_err());
+        assert!(parse_jump_test_args(&["--jump-test".into(), "--unknown".into()]).is_err());
+    }
 }
