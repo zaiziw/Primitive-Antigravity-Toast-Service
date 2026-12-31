@@ -384,19 +384,11 @@ fn strip_trailing_ellipsis(s: &str) -> &str {
     }
 }
 
-fn transcript_tail_matches_body(tail_text: &str, approval_body: &str) -> bool {
-    let body_collapsed = collapse_ws(approval_body);
-    let body_clean = strip_trailing_ellipsis(&body_collapsed);
-    if body_clean.chars().count() < 4 {
-        return false;
-    }
-
-    let needle_full = body_clean.to_lowercase();
-    let needle_prefix: String = body_clean.chars().take(48).collect::<String>().to_lowercase();
-
+fn extract_tool_call_args_from_tail(tail_text: &str) -> Vec<String> {
+    let mut arg_norms = Vec::new();
     for line in tail_text.lines().rev() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !trimmed.contains("\"tool_calls\"") {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
@@ -415,20 +407,42 @@ fn transcript_tail_matches_body(tail_text: &str, approval_body: &str) -> bool {
                 };
                 let unwrapped = unwrap_possible_json_string(raw);
                 let arg_norm = collapse_ws(&unwrapped).to_lowercase();
-                if arg_norm.is_empty() {
-                    continue;
-                }
-                if arg_norm.contains(&needle_full)
-                    || (needle_prefix.chars().count() >= 4 && arg_norm.contains(&needle_prefix))
-                    || (arg_norm.chars().count() >= 6 && needle_full.contains(&arg_norm))
-                {
-                    return true;
+                if !arg_norm.is_empty() {
+                    arg_norms.push(arg_norm);
                 }
             }
         }
     }
+    arg_norms
+}
+
+fn matches_approval_body(arg_norms: &[String], approval_body: &str) -> bool {
+    let body_collapsed = collapse_ws(approval_body);
+    let body_clean = strip_trailing_ellipsis(&body_collapsed);
+    if body_clean.chars().count() < 4 {
+        return false;
+    }
+
+    let needle_full = body_clean.to_lowercase();
+    let needle_prefix: String = body_clean.chars().take(48).collect::<String>().to_lowercase();
+    let needle_prefix_len = needle_prefix.chars().count();
+
+    for arg_norm in arg_norms {
+        if arg_norm.contains(&needle_full)
+            || (needle_prefix_len >= 4 && arg_norm.contains(&needle_prefix))
+            || (arg_norm.chars().count() >= 6 && needle_full.contains(arg_norm.as_str()))
+        {
+            return true;
+        }
+    }
 
     false
+}
+
+#[cfg(test)]
+fn transcript_tail_matches_body(tail_text: &str, approval_body: &str) -> bool {
+    let arg_norms = extract_tool_call_args_from_tail(tail_text);
+    matches_approval_body(&arg_norms, approval_body)
 }
 
 fn read_head_utf8(path: &Path, max_bytes: usize) -> Option<String> {
@@ -464,189 +478,261 @@ fn read_tail_utf8(path: &Path, max_bytes: usize) -> Option<String> {
 struct ApprovalCandidate {
     mtime: i64,
     conv_id: String,
-    root: PathBuf,
+    root_idx: usize,
     transcript_path: PathBuf,
 }
 
-fn build_match_for_candidate(c: &ApprovalCandidate) -> Option<ConversationMatch> {
-    let ann_path = c
-        .root
-        .join("annotations")
-        .join(format!("{}.pbtxt", c.conv_id));
-    let official_title = read_annotation_file(&ann_path).and_then(|m| m.title);
-    let hint = if let Some(title) = official_title {
-        title
-    } else {
-        let head = read_head_utf8(&c.transcript_path, HEAD_MAX_BYTES)?;
-        extract_first_user_snippet_from_str(&head)?
-    };
-    Some(ConversationMatch {
-        conversation_id: c.conv_id.clone(),
-        hint,
-    })
+pub struct TranscriptResolver {
+    roots: Vec<PathBuf>,
+    approval_candidates: Option<Vec<ApprovalCandidate>>,
+    tail_args_cache: HashMap<PathBuf, Vec<String>>,
+    head_snippet_cache: HashMap<PathBuf, Option<String>>,
+    finished_candidates: Option<Vec<(usize, i64, String)>>,
+    annotation_cache: HashMap<(usize, String), Option<AnnotationMeta>>,
 }
 
-fn resolve_approval_in_agy_roots(
-    agy_roots: &[PathBuf],
-    approval_body: &str,
-    arrival_unix_secs: i64,
-) -> Option<ConversationMatch> {
-    let mut candidates: Vec<ApprovalCandidate> = Vec::new();
+impl TranscriptResolver {
+    pub fn new() -> Self {
+        Self::with_roots(default_agy_roots())
+    }
 
-    for root in agy_roots {
-        let conv_dir = root.join("conversations");
-        let brain_dir = root.join("brain");
-        if conv_dir.is_dir() {
-            for (conv_mtime, conv_id) in
-                recent_conversation_ids_from_flat_dir(&conv_dir, MAX_APPROVAL_CANDIDATES * 2)
-            {
-                let transcript_path = brain_dir
-                    .join(&conv_id)
-                    .join(".system_generated")
-                    .join("logs")
-                    .join("transcript.jsonl");
-                let Ok(meta) = fs::metadata(&transcript_path) else {
-                    continue;
-                };
-                let tx_mtime = mtime_unix_secs(&meta).max(conv_mtime);
-                candidates.push(ApprovalCandidate {
-                    mtime: tx_mtime,
-                    conv_id,
-                    root: root.clone(),
-                    transcript_path,
-                });
-            }
-        } else if brain_dir.is_dir() {
-            let Ok(entries) = fs::read_dir(&brain_dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let id_os = entry.file_name();
-                let Some(conv_id) = id_os.to_str() else {
-                    continue;
-                };
-                if !is_safe_conv_id(conv_id) {
-                    continue;
-                }
-                let transcript_path = entry
-                    .path()
-                    .join(".system_generated")
-                    .join("logs")
-                    .join("transcript.jsonl");
-                let Ok(meta) = fs::metadata(&transcript_path) else {
-                    continue;
-                };
-                candidates.push(ApprovalCandidate {
-                    mtime: mtime_unix_secs(&meta),
-                    conv_id: conv_id.to_string(),
-                    root: root.clone(),
-                    transcript_path,
-                });
-            }
+    pub fn with_roots(roots: Vec<PathBuf>) -> Self {
+        Self {
+            roots,
+            approval_candidates: None,
+            tail_args_cache: HashMap::new(),
+            head_snippet_cache: HashMap::new(),
+            finished_candidates: None,
+            annotation_cache: HashMap::new(),
         }
     }
 
-    if candidates.is_empty() {
-        return None;
+    fn read_annotation_cached(&mut self, root_idx: usize, conv_id: &str) -> Option<&AnnotationMeta> {
+        let key = (root_idx, conv_id.to_string());
+        let root = &self.roots[root_idx];
+        self.annotation_cache
+            .entry(key)
+            .or_insert_with(|| {
+                let ann_path = root.join("annotations").join(format!("{conv_id}.pbtxt"));
+                read_annotation_file(&ann_path)
+            })
+            .as_ref()
     }
 
-    candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime));
-    candidates.truncate(MAX_APPROVAL_CANDIDATES);
-
-    // Pass 1a: command match within 1 hour of arrival.
-    if arrival_unix_secs > 0 {
-        for c in &candidates {
-            if (c.mtime - arrival_unix_secs).abs() > 3600 {
-                continue;
+    fn ensure_approval_candidates(&mut self) {
+        if self.approval_candidates.is_some() {
+            return;
+        }
+        let mut candidates: Vec<ApprovalCandidate> = Vec::new();
+        for (root_idx, root) in self.roots.iter().enumerate() {
+            let conv_dir = root.join("conversations");
+            let brain_dir = root.join("brain");
+            if conv_dir.is_dir() {
+                for (conv_mtime, conv_id) in
+                    recent_conversation_ids_from_flat_dir(&conv_dir, MAX_APPROVAL_CANDIDATES * 2)
+                {
+                    let transcript_path = brain_dir
+                        .join(&conv_id)
+                        .join(".system_generated")
+                        .join("logs")
+                        .join("transcript.jsonl");
+                    let Ok(meta) = fs::metadata(&transcript_path) else {
+                        continue;
+                    };
+                    let tx_mtime = mtime_unix_secs(&meta).max(conv_mtime);
+                    candidates.push(ApprovalCandidate {
+                        mtime: tx_mtime,
+                        conv_id,
+                        root_idx,
+                        transcript_path,
+                    });
+                }
+            } else if brain_dir.is_dir() {
+                let Ok(entries) = fs::read_dir(&brain_dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let id_os = entry.file_name();
+                    let Some(conv_id) = id_os.to_str() else {
+                        continue;
+                    };
+                    if !is_safe_conv_id(conv_id) {
+                        continue;
+                    }
+                    let transcript_path = entry
+                        .path()
+                        .join(".system_generated")
+                        .join("logs")
+                        .join("transcript.jsonl");
+                    let Ok(meta) = fs::metadata(&transcript_path) else {
+                        continue;
+                    };
+                    candidates.push(ApprovalCandidate {
+                        mtime: mtime_unix_secs(&meta),
+                        conv_id: conv_id.to_string(),
+                        root_idx,
+                        transcript_path,
+                    });
+                }
             }
-            if let Some(tail) = read_tail_utf8(&c.transcript_path, TAIL_MAX_BYTES) {
-                if transcript_tail_matches_body(&tail, approval_body) {
-                    if let Some(m) = build_match_for_candidate(c) {
+        }
+        candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        candidates.truncate(MAX_APPROVAL_CANDIDATES);
+        self.approval_candidates = Some(candidates);
+    }
+
+    fn candidate_tail_args(&mut self, path: &Path) -> &[String] {
+        if !self.tail_args_cache.contains_key(path) {
+            let args = read_tail_utf8(path, TAIL_MAX_BYTES)
+                .map(|tail| extract_tool_call_args_from_tail(&tail))
+                .unwrap_or_default();
+            self.tail_args_cache.insert(path.to_path_buf(), args);
+        }
+        self.tail_args_cache
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    fn candidate_head_snippet(&mut self, path: &Path) -> Option<String> {
+        if !self.head_snippet_cache.contains_key(path) {
+            let snippet = read_head_utf8(path, HEAD_MAX_BYTES)
+                .and_then(|head| extract_first_user_snippet_from_str(&head));
+            self.head_snippet_cache.insert(path.to_path_buf(), snippet);
+        }
+        self.head_snippet_cache.get(path).cloned().flatten()
+    }
+
+    fn build_match_for_candidate_idx(&mut self, idx: usize) -> Option<ConversationMatch> {
+        let (root_idx, conv_id, transcript_path) = {
+            let c = self.approval_candidates.as_ref()?.get(idx)?;
+            (c.root_idx, c.conv_id.clone(), c.transcript_path.clone())
+        };
+        let official_title = self
+            .read_annotation_cached(root_idx, &conv_id)
+            .and_then(|m| m.title.clone());
+        let hint = if let Some(title) = official_title {
+            title
+        } else {
+            self.candidate_head_snippet(&transcript_path)?
+        };
+        Some(ConversationMatch {
+            conversation_id: conv_id,
+            hint,
+        })
+    }
+
+    pub fn resolve_approval_match(
+        &mut self,
+        approval_body: &str,
+        arrival_unix_secs: i64,
+    ) -> Option<ConversationMatch> {
+        if self.roots.is_empty() {
+            return None;
+        }
+        self.ensure_approval_candidates();
+        let meta_list: Vec<(usize, i64, PathBuf)> = self
+            .approval_candidates
+            .as_ref()?
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| (idx, c.mtime, c.transcript_path.clone()))
+            .collect();
+        if meta_list.is_empty() {
+            return None;
+        }
+
+        // Pass 1a: command match within 1 hour of arrival.
+        if arrival_unix_secs > 0 {
+            for (idx, mtime, tx_path) in &meta_list {
+                if (*mtime - arrival_unix_secs).abs() > 3600 {
+                    continue;
+                }
+                if matches_approval_body(self.candidate_tail_args(tx_path), approval_body) {
+                    if let Some(m) = self.build_match_for_candidate_idx(*idx) {
                         return Some(m);
                     }
                 }
             }
         }
-    }
 
-    // Pass 1b: command match across remaining top candidates.
-    for c in &candidates {
-        if arrival_unix_secs > 0 && (c.mtime - arrival_unix_secs).abs() <= 3600 {
-            continue;
-        }
-        if let Some(tail) = read_tail_utf8(&c.transcript_path, TAIL_MAX_BYTES) {
-            if transcript_tail_matches_body(&tail, approval_body) {
-                if let Some(m) = build_match_for_candidate(c) {
+        // Pass 1b: command match across remaining top candidates.
+        for (idx, mtime, tx_path) in &meta_list {
+            if arrival_unix_secs > 0 && (*mtime - arrival_unix_secs).abs() <= 3600 {
+                continue;
+            }
+            if matches_approval_body(self.candidate_tail_args(tx_path), approval_body) {
+                if let Some(m) = self.build_match_for_candidate_idx(*idx) {
                     return Some(m);
                 }
             }
         }
-    }
 
-    // Pass 2: unique fresh mtime fallback.
-    if arrival_unix_secs > 0 {
-        let matched_fresh: Vec<&ApprovalCandidate> = candidates
-            .iter()
-            .filter(|c| c.mtime >= arrival_unix_secs - 10 && c.mtime <= arrival_unix_secs + 15)
-            .collect();
-        if matched_fresh.len() == 1 {
-            return build_match_for_candidate(matched_fresh[0]);
-        }
-    }
-
-    None
-}
-
-pub fn resolve_approval_match(
-    approval_body: &str,
-    arrival_unix_secs: i64,
-) -> Option<ConversationMatch> {
-    let roots = default_agy_roots();
-    if roots.is_empty() {
-        return None;
-    }
-    resolve_approval_in_agy_roots(&roots, approval_body, arrival_unix_secs)
-}
-
-fn resolve_finished_in_agy_roots(
-    agy_roots: &[PathBuf],
-    title: &str,
-    arrival_unix_secs: i64,
-) -> Option<String> {
-    let needle = title.trim();
-    if needle.is_empty() {
-        return None;
-    }
-    let needle_lower = needle.to_lowercase();
-
-    let mut seen: HashSet<(usize, String)> = HashSet::new();
-    let mut best: Option<(bool, bool, i64, String)> = None;
-    // Tuple ordering: (exact_match desc, not_archived desc, abs_diff asc)
-
-    for (root_idx, root) in agy_roots.iter().enumerate() {
-        let mut id_mtimes: Vec<(i64, String)> = Vec::new();
-        let conv_dir = root.join("conversations");
-        let ann_dir = root.join("annotations");
-
-        if conv_dir.is_dir() {
-            id_mtimes.extend(recent_conversation_ids_from_flat_dir(
-                &conv_dir,
-                MAX_FINISHED_CANDIDATES_PER_DIR,
-            ));
-        }
-        if ann_dir.is_dir() {
-            id_mtimes.extend(recent_annotation_ids_from_flat_dir(
-                &ann_dir,
-                MAX_FINISHED_CANDIDATES_PER_DIR,
-            ));
-        }
-
-        for (mtime, conv_id) in id_mtimes {
-            if !seen.insert((root_idx, conv_id.clone())) {
-                continue;
+        // Pass 2: unique fresh mtime fallback.
+        if arrival_unix_secs > 0 {
+            let matched_fresh: Vec<usize> = meta_list
+                .iter()
+                .filter(|(_, mtime, _)| {
+                    *mtime >= arrival_unix_secs - 10 && *mtime <= arrival_unix_secs + 15
+                })
+                .map(|(idx, _, _)| *idx)
+                .collect();
+            if matched_fresh.len() == 1 {
+                return self.build_match_for_candidate_idx(matched_fresh[0]);
             }
-            let ann_path = ann_dir.join(format!("{conv_id}.pbtxt"));
-            let Some(meta) = read_annotation_file(&ann_path) else {
+        }
+
+        None
+    }
+
+    fn ensure_finished_candidates(&mut self) {
+        if self.finished_candidates.is_some() {
+            return;
+        }
+        let mut seen: HashSet<(usize, String)> = HashSet::new();
+        let mut collected: Vec<(usize, i64, String)> = Vec::new();
+        for (root_idx, root) in self.roots.iter().enumerate() {
+            let mut id_mtimes: Vec<(i64, String)> = Vec::new();
+            let conv_dir = root.join("conversations");
+            let ann_dir = root.join("annotations");
+            if conv_dir.is_dir() {
+                id_mtimes.extend(recent_conversation_ids_from_flat_dir(
+                    &conv_dir,
+                    MAX_FINISHED_CANDIDATES_PER_DIR,
+                ));
+            }
+            if ann_dir.is_dir() {
+                id_mtimes.extend(recent_annotation_ids_from_flat_dir(
+                    &ann_dir,
+                    MAX_FINISHED_CANDIDATES_PER_DIR,
+                ));
+            }
+            for (mtime, conv_id) in id_mtimes {
+                if seen.insert((root_idx, conv_id.clone())) {
+                    collected.push((root_idx, mtime, conv_id));
+                }
+            }
+        }
+        self.finished_candidates = Some(collected);
+    }
+
+    pub fn resolve_finished_conversation_id(
+        &mut self,
+        title: &str,
+        arrival_unix_secs: i64,
+    ) -> Option<String> {
+        let needle = title.trim();
+        if needle.is_empty() || self.roots.is_empty() {
+            return None;
+        }
+        let needle_lower = needle.to_lowercase();
+        self.ensure_finished_candidates();
+        let candidates = self.finished_candidates.clone().unwrap_or_default();
+
+        let mut best: Option<(bool, bool, i64, String)> = None;
+        // Tuple ordering: (exact_match desc, not_archived desc, abs_diff asc)
+        for (root_idx, mtime, conv_id) in candidates {
+            let Some(meta) = self.read_annotation_cached(root_idx, &conv_id) else {
                 continue;
             };
             let Some(cand_title) = meta.title.as_deref() else {
@@ -668,7 +754,6 @@ fn resolve_finished_in_agy_roots(
             } else {
                 i64::MAX / 2
             };
-
             let is_better = match &best {
                 None => true,
                 Some((b_exact, b_not_arch, b_diff, _)) => {
@@ -679,17 +764,58 @@ fn resolve_finished_in_agy_roots(
                 best = Some((exact, not_archived, diff, conv_id));
             }
         }
+
+        best.map(|(_, _, _, id)| id)
     }
 
-    best.map(|(_, _, _, id)| id)
+    pub fn read_last_user_view_secs(&mut self, conv_id: &str) -> Option<i64> {
+        if !is_safe_conv_id(conv_id) {
+            return None;
+        }
+        for root_idx in 0..self.roots.len() {
+            if let Some(meta) = self.read_annotation_cached(root_idx, conv_id) {
+                return meta.last_user_view_secs;
+            }
+        }
+        None
+    }
+}
+
+impl Default for TranscriptResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+fn resolve_approval_in_agy_roots(
+    agy_roots: &[PathBuf],
+    approval_body: &str,
+    arrival_unix_secs: i64,
+) -> Option<ConversationMatch> {
+    TranscriptResolver::with_roots(agy_roots.to_vec())
+        .resolve_approval_match(approval_body, arrival_unix_secs)
+}
+
+pub fn resolve_approval_match(
+    approval_body: &str,
+    arrival_unix_secs: i64,
+) -> Option<ConversationMatch> {
+    TranscriptResolver::new().resolve_approval_match(approval_body, arrival_unix_secs)
+}
+
+#[cfg(test)]
+fn resolve_finished_in_agy_roots(
+    agy_roots: &[PathBuf],
+    title: &str,
+    arrival_unix_secs: i64,
+) -> Option<String> {
+    TranscriptResolver::with_roots(agy_roots.to_vec())
+        .resolve_finished_conversation_id(title, arrival_unix_secs)
 }
 
 pub fn resolve_finished_conversation_id(title: &str, arrival_unix_secs: i64) -> Option<String> {
-    let roots = default_agy_roots();
-    if roots.is_empty() {
-        return None;
-    }
-    resolve_finished_in_agy_roots(&roots, title, arrival_unix_secs)
+    TranscriptResolver::new().resolve_finished_conversation_id(title, arrival_unix_secs)
 }
 
 #[cfg(test)]
@@ -802,6 +928,40 @@ mod tests {
         let ann = read_annotation_in_roots(&[root.clone()], "conv-b").unwrap();
         assert_eq!(ann.last_user_view_secs, Some(1798483951));
 
+        // Repeated calls through a shared TranscriptResolver should match identically from cache.
+        let mut resolver = TranscriptResolver::with_roots(vec![root.clone()]);
+        assert_eq!(
+            resolver.resolve_approval_match("cargo build --release", now),
+            Some(appr.clone())
+        );
+        assert_eq!(
+            resolver.resolve_approval_match("cargo build --release", now),
+            Some(appr)
+        );
+        assert_eq!(
+            resolver.resolve_finished_conversation_id("Same Title", now).as_deref(),
+            Some("conv-b")
+        );
+        assert_eq!(
+            resolver.resolve_finished_conversation_id("Same Title", now).as_deref(),
+            Some("conv-b")
+        );
+        assert_eq!(resolver.read_last_user_view_secs("conv-b"), Some(1798483951));
+
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tool_calls_prefilter_skips_non_tool_lines_and_keeps_matches() {
+        let tail = [
+            r#"not-json-at-all without marker"#,
+            r#"{"type":"USER_INPUT","content":"cargo test"}"#,
+            r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cargo test --release\""}}]}"#,
+        ]
+        .join("\n");
+        let args = extract_tool_call_args_from_tail(&tail);
+        assert_eq!(args, vec!["cargo test --release".to_string()]);
+        assert!(matches_approval_body(&args, "cargo test --release"));
+        assert!(!matches_approval_body(&args, "cargo test --debug"));
     }
 }

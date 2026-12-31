@@ -482,8 +482,13 @@ pub fn load_history() -> HistoryStore {
         .unwrap_or_default()
 }
 
+static HISTORY_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn save_history(store: &HistoryStore) {
     if let Ok(json) = serde_json::to_vec_pretty(store) {
+        let _guard = HISTORY_SAVE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _ = atomic_write(&history_path(), &json);
     }
 }

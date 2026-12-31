@@ -1,10 +1,13 @@
 use crate::model::{
     classify_notification, parse_toast_xml, save_history, HistoryStore, NotifItem, NotifKind,
 };
+use crate::transcript::TranscriptResolver;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
-use std::collections::HashMap;
-use std::fs;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +24,15 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_NOTIFS_UPDATED: u32 = 0x8001; // WM_APP + 1
 
+const FS_COALESCE_MS: u64 = 15;
+const WATCH_POLL_MS: u32 = 150;
+const FRESH_LIVE_WINDOW_SECS: i64 = 15;
+const ANN_DEBOUNCE_MS: u64 = 40;
+const ANN_POLL_MS: u32 = 2_000;
+const ANN_BACKFILL_WINDOW_SECS: i64 = 60;
+const ANN_MAX_BACKFILL_RETRIES: u8 = 6;
+const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x7;
+
 pub struct SharedState {
     pub history: HistoryStore,
 }
@@ -32,9 +44,16 @@ struct FileStamp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct ShmStamp {
+    hdr: [u8; 48],
+    consistent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DbStamp {
     db: FileStamp,
     wal: Option<FileStamp>,
+    shm: Option<ShmStamp>,
 }
 
 pub fn wpn_dir() -> PathBuf {
@@ -56,13 +75,70 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
+fn read_shm_stamp(path: &Path) -> Option<ShmStamp> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
+        .open(path)
+        .ok()?;
+    let mut buf = [0u8; 96];
+    let mut read_total = 0usize;
+    while read_total < buf.len() {
+        match file.read(&mut buf[read_total..]) {
+            Ok(0) => return None,
+            Ok(n) => read_total += n,
+            Err(_) => return None,
+        }
+    }
+    let mut hdr = [0u8; 48];
+    hdr.copy_from_slice(&buf[0..48]);
+    let consistent = buf[0..48] == buf[48..96];
+    Some(ShmStamp { hdr, consistent })
+}
+
 fn current_db_stamp(dir: &Path) -> Option<DbStamp> {
     let db = file_stamp(&dir.join("wpndatabase.db"))?;
     let wal = file_stamp(&dir.join("wpndatabase.db-wal"));
-    Some(DbStamp { db, wal })
+    let shm = read_shm_stamp(&dir.join("wpndatabase.db-shm"));
+    Some(DbStamp { db, wal, shm })
 }
 
-fn snapshot_and_query(dir: &Path) -> Result<Vec<NotifItem>, String> {
+fn save_shared_history(shared: &Arc<Mutex<SharedState>>) {
+    let snapshot = {
+        let Ok(guard) = shared.lock() else {
+            return;
+        };
+        guard.history.clone()
+    };
+    save_history(&snapshot);
+}
+
+fn enrich_item(resolver: &mut TranscriptResolver, item: &mut NotifItem, check_read: bool) {
+    if item.kind == NotifKind::Approval && item.conversation_id.is_none() {
+        if let Some(m) = resolver.resolve_approval_match(&item.body, item.arrival_unix_secs) {
+            item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
+        }
+    } else if item.kind == NotifKind::Finished && item.conversation_id.is_none() {
+        if let Some(title) = item.conversation_hint.as_deref() {
+            if let Some(cid) =
+                resolver.resolve_finished_conversation_id(title, item.arrival_unix_secs)
+            {
+                item.conversation_id = Some(cid);
+            }
+        }
+    }
+    if check_read {
+        if let Some(cid) = item.conversation_id.as_deref() {
+            if let Some(view_secs) = resolver.read_last_user_view_secs(cid) {
+                if view_secs >= item.arrival_unix_secs {
+                    item.read = true;
+                }
+            }
+        }
+    }
+}
+
+fn snapshot_and_query_raw(dir: &Path) -> Result<Vec<NotifItem>, String> {
     let snap = snapshot_dir();
     fs::create_dir_all(&snap).map_err(|e| format!("create snap dir failed: {e}"))?;
 
@@ -128,33 +204,9 @@ fn snapshot_and_query(dir: &Path) -> Result<Vec<NotifItem>, String> {
         if texts.is_empty() {
             continue;
         }
-        let mut item = classify_notification(&app_id, texts, id, &tag, arrival);
+        let item = classify_notification(&app_id, texts, id, &tag, arrival);
         if !item.is_antigravity() {
             continue;
-        }
-        if item.kind == NotifKind::Approval && item.conversation_id.is_none() {
-            if let Some(m) = crate::transcript::resolve_approval_match(
-                &item.body,
-                item.arrival_unix_secs,
-            ) {
-                item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
-            }
-        } else if item.kind == NotifKind::Finished && item.conversation_id.is_none() {
-            if let Some(title) = item.conversation_hint.as_deref() {
-                if let Some(cid) = crate::transcript::resolve_finished_conversation_id(
-                    title,
-                    item.arrival_unix_secs,
-                ) {
-                    item.conversation_id = Some(cid);
-                }
-            }
-        }
-        if let Some(cid) = item.conversation_id.as_deref() {
-            if let Some(view_secs) = crate::transcript::read_last_user_view_secs(cid) {
-                if view_secs >= item.arrival_unix_secs {
-                    item.read = true;
-                }
-            }
         }
         items.push(item);
     }
@@ -162,21 +214,30 @@ fn snapshot_and_query(dir: &Path) -> Result<Vec<NotifItem>, String> {
     Ok(items)
 }
 
-pub fn fetch_notifications() -> Result<Vec<NotifItem>, String> {
+fn fetch_raw_notifications() -> Result<Vec<NotifItem>, String> {
     let dir = wpn_dir();
     let mut last_err = String::new();
     for attempt in 0..3 {
-        match snapshot_and_query(&dir) {
+        match snapshot_and_query_raw(&dir) {
             Ok(items) => return Ok(items),
             Err(e) => {
                 last_err = e;
                 if attempt < 2 {
-                    thread::sleep(Duration::from_millis(80));
+                    thread::sleep(Duration::from_millis(25));
                 }
             }
         }
     }
     Err(last_err)
+}
+
+pub fn fetch_notifications() -> Result<Vec<NotifItem>, String> {
+    let mut items = fetch_raw_notifications()?;
+    let mut resolver = TranscriptResolver::new();
+    for item in &mut items {
+        enrich_item(&mut resolver, item, true);
+    }
+    Ok(items)
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -193,39 +254,161 @@ pub fn spawn_watcher(
         let dir = wpn_dir();
         let mut last_stamp: Option<DbStamp> = None;
 
-        let sync_once = |last_stamp: &mut Option<DbStamp>, force: bool| {
-            let stamp = current_db_stamp(&dir);
-            if !force && stamp.is_some() && *last_stamp == stamp {
-                return;
+        let sync_once = |last_stamp: &mut Option<DbStamp>, force: bool, is_initial: bool| -> bool {
+            let mut stamp_before = current_db_stamp(&dir);
+            if matches!(
+                stamp_before.as_ref().and_then(|s| s.shm.as_ref()),
+                Some(shm) if !shm.consistent
+            ) {
+                thread::sleep(Duration::from_millis(FS_COALESCE_MS));
+                stamp_before = current_db_stamp(&dir);
             }
-            if let Ok(items) = fetch_notifications() {
-                *last_stamp = stamp;
-                let changed = {
-                    if let Ok(mut guard) = shared.lock() {
-                        let c = guard.history.merge_fetched(items);
-                        if c {
-                            save_history(&guard.history);
-                        }
-                        c
-                    } else {
-                        false
-                    }
+            if !force && stamp_before.is_some() && *last_stamp == stamp_before {
+                return false;
+            }
+            let Ok(raw_items) = fetch_raw_notifications() else {
+                return false;
+            };
+            let stamp_after = current_db_stamp(&dir);
+            let need_recheck = stamp_before.is_some() && stamp_after != stamp_before;
+            if !need_recheck {
+                *last_stamp = stamp_before;
+            }
+
+            let known_keys: HashSet<String> = {
+                let Ok(guard) = shared.lock() else {
+                    return need_recheck;
                 };
-                if changed || force {
+                guard
+                    .history
+                    .items
+                    .iter()
+                    .map(|i| i.key.clone())
+                    .chain(guard.history.dismissed_keys.iter().cloned())
+                    .collect()
+            };
+
+            let mut new_items: Vec<NotifItem> = raw_items
+                .into_iter()
+                .filter(|item| !known_keys.contains(&item.key))
+                .collect();
+
+            if new_items.is_empty() {
+                if force {
                     unsafe {
                         let _ = PostMessageW(
                             HWND(hwnd_raw as *mut _),
                             WM_APP_NOTIFS_UPDATED,
-                            WPARAM(if changed { 1 } else { 0 }),
+                            WPARAM(0),
                             LPARAM(0),
                         );
                     }
                 }
+                return need_recheck;
             }
+
+            let now_secs = chrono::Utc::now().timestamp();
+            let mut resolver = TranscriptResolver::new();
+            let mut deferred_finished_keys: Vec<(String, String, i64)> = Vec::new();
+
+            for item in &mut new_items {
+                let is_fresh_live = !is_initial
+                    && item.arrival_unix_secs > 0
+                    && (now_secs - item.arrival_unix_secs) <= FRESH_LIVE_WINDOW_SECS;
+                if is_fresh_live && item.kind == NotifKind::Finished {
+                    if let Some(title) = item.conversation_hint.clone() {
+                        deferred_finished_keys.push((
+                            item.key.clone(),
+                            title,
+                            item.arrival_unix_secs,
+                        ));
+                    }
+                } else if is_fresh_live && item.kind == NotifKind::Approval {
+                    enrich_item(&mut resolver, item, false);
+                } else {
+                    enrich_item(&mut resolver, item, true);
+                }
+            }
+
+            let changed = {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.history.merge_fetched(new_items)
+                } else {
+                    false
+                }
+            };
+
+            if changed || force {
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_NOTIFS_UPDATED,
+                        WPARAM(if changed { 1 } else { 0 }),
+                        LPARAM(0),
+                    );
+                }
+            }
+            if changed {
+                save_shared_history(&shared);
+            }
+
+            // Phase 2: immediate post-notify backfill for freshly arrived Finished toasts.
+            if !deferred_finished_keys.is_empty() {
+                let mut backfilled: Vec<(String, String)> = Vec::new();
+                let mut view_times: HashMap<String, i64> = HashMap::new();
+                for (key, title, arrival) in deferred_finished_keys {
+                    if let Some(cid) = resolver.resolve_finished_conversation_id(&title, arrival) {
+                        if !view_times.contains_key(&cid) {
+                            if let Some(vs) = resolver.read_last_user_view_secs(&cid) {
+                                view_times.insert(cid.clone(), vs);
+                            }
+                        }
+                        backfilled.push((key, cid));
+                    }
+                }
+                if !backfilled.is_empty() || !view_times.is_empty() {
+                    let updated = {
+                        if let Ok(mut guard) = shared.lock() {
+                            let mut c = false;
+                            for (key, cid) in backfilled {
+                                if guard.history.set_conversation_info(&key, Some(cid), None) {
+                                    c = true;
+                                }
+                            }
+                            if guard
+                                .history
+                                .sync_read_from_view_times(|id| view_times.get(id).copied())
+                            {
+                                c = true;
+                            }
+                            c
+                        } else {
+                            false
+                        }
+                    };
+                    if updated {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(hwnd_raw as *mut _),
+                                WM_APP_NOTIFS_UPDATED,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                        save_shared_history(&shared);
+                    }
+                }
+            }
+
+            need_recheck
         };
 
         // Initial sync immediately on startup.
-        sync_once(&mut last_stamp, true);
+        let mut need_recheck = sync_once(&mut last_stamp, true, true);
+        if need_recheck && !stop_flag.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(20));
+            let _ = sync_once(&mut last_stamp, false, false);
+        }
 
         let dir_wide = to_wide(&dir.to_string_lossy());
         let handle = unsafe {
@@ -242,31 +425,41 @@ pub fn spawn_watcher(
         while !stop_flag.load(Ordering::Relaxed) {
             let forced = force_refresh.swap(false, Ordering::AcqRel);
             if forced {
-                sync_once(&mut last_stamp, true);
+                need_recheck = sync_once(&mut last_stamp, true, false);
+                if need_recheck {
+                    thread::sleep(Duration::from_millis(20));
+                }
                 continue;
             }
 
             if let Some(h) = handle {
-                let res = unsafe { WaitForSingleObject(h, 3000) };
+                let res = unsafe { WaitForSingleObject(h, WATCH_POLL_MS) };
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
                 if res == WAIT_OBJECT_0 {
-                    // Brief debounce so Windows finishes flushing WAL writes.
-                    thread::sleep(Duration::from_millis(250));
-                    sync_once(&mut last_stamp, false);
+                    // Re-arm BEFORE sleeping/syncing so writes during this window are never lost.
                     unsafe {
                         let _ = FindNextChangeNotification(h);
                     }
+                    thread::sleep(Duration::from_millis(FS_COALESCE_MS));
+                    need_recheck = sync_once(&mut last_stamp, false, false);
                 } else {
-                    // Safety poll fallback every 3s.
                     let forced_now = force_refresh.swap(false, Ordering::AcqRel);
-                    sync_once(&mut last_stamp, forced_now);
+                    need_recheck = sync_once(&mut last_stamp, forced_now, false);
                 }
             } else {
-                thread::sleep(Duration::from_millis(2000));
+                thread::sleep(Duration::from_millis(WATCH_POLL_MS as u64));
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
                 let forced_now = force_refresh.swap(false, Ordering::AcqRel);
-                sync_once(&mut last_stamp, forced_now);
+                need_recheck = sync_once(&mut last_stamp, forced_now, false);
+            }
+
+            if need_recheck && !stop_flag.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(20));
+                let _ = sync_once(&mut last_stamp, false, false);
             }
         }
 
@@ -278,7 +471,11 @@ pub fn spawn_watcher(
     });
 }
 
-fn sync_annotations_once(shared: &Arc<Mutex<SharedState>>, backfill_ids: bool) -> bool {
+fn sync_annotations_once(
+    shared: &Arc<Mutex<SharedState>>,
+    is_initial: bool,
+    retry_counts: &mut HashMap<String, u8>,
+) -> bool {
     struct UnreadSnap {
         key: String,
         kind: NotifKind,
@@ -308,33 +505,58 @@ fn sync_annotations_once(shared: &Arc<Mutex<SharedState>>, backfill_ids: bool) -
             .collect()
     };
 
+    let alive_keys: HashSet<&str> = snaps.iter().map(|s| s.key.as_str()).collect();
+    retry_counts.retain(|k, _| alive_keys.contains(k.as_str()));
+
     if snaps.is_empty() {
         return false;
     }
 
+    let now_secs = chrono::Utc::now().timestamp();
+    let mut resolver = TranscriptResolver::new();
     let mut backfilled: Vec<(String, String, Option<String>)> = Vec::new();
     let mut view_times: HashMap<String, i64> = HashMap::new();
 
     for snap in snaps {
         let mut conv_id = snap.conversation_id;
-        if conv_id.is_none() && backfill_ids {
+        let should_try_backfill = if conv_id.is_none() {
+            if is_initial {
+                true
+            } else if snap.arrival_unix_secs > 0
+                && (now_secs - snap.arrival_unix_secs) <= ANN_BACKFILL_WINDOW_SECS
+            {
+                let count = retry_counts.entry(snap.key.clone()).or_insert(0);
+                if *count < ANN_MAX_BACKFILL_RETRIES {
+                    *count += 1;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if should_try_backfill {
             match snap.kind {
                 NotifKind::Approval => {
-                    if let Some(m) = crate::transcript::resolve_approval_match(
-                        &snap.body,
-                        snap.arrival_unix_secs,
-                    ) {
+                    if let Some(m) =
+                        resolver.resolve_approval_match(&snap.body, snap.arrival_unix_secs)
+                    {
                         conv_id = Some(m.conversation_id.clone());
+                        retry_counts.remove(&snap.key);
                         backfilled.push((snap.key, m.conversation_id, Some(m.hint)));
                     }
                 }
                 NotifKind::Finished => {
                     if let Some(title) = snap.conversation_hint.as_deref() {
-                        if let Some(cid) = crate::transcript::resolve_finished_conversation_id(
-                            title,
-                            snap.arrival_unix_secs,
-                        ) {
+                        if let Some(cid) = resolver
+                            .resolve_finished_conversation_id(title, snap.arrival_unix_secs)
+                        {
                             conv_id = Some(cid.clone());
+                            retry_counts.remove(&snap.key);
                             backfilled.push((snap.key, cid, None));
                         }
                     }
@@ -342,9 +564,10 @@ fn sync_annotations_once(shared: &Arc<Mutex<SharedState>>, backfill_ids: bool) -
                 NotifKind::Other => {}
             }
         }
+
         if let Some(cid) = conv_id {
             if !view_times.contains_key(&cid) {
-                if let Some(vs) = crate::transcript::read_last_user_view_secs(&cid) {
+                if let Some(vs) = resolver.read_last_user_view_secs(&cid) {
                     view_times.insert(cid, vs);
                 }
             }
@@ -355,24 +578,24 @@ fn sync_annotations_once(shared: &Arc<Mutex<SharedState>>, backfill_ids: bool) -
         return false;
     }
 
-    let Ok(mut guard) = shared.lock() else {
-        return false;
-    };
-    let mut changed = false;
-    for (key, cid, hint) in backfilled {
-        if guard.history.set_conversation_info(&key, Some(cid), hint) {
-            changed = true;
+    let changed = {
+        let Ok(mut guard) = shared.lock() else {
+            return false;
+        };
+        let mut c = false;
+        for (key, cid, hint) in backfilled {
+            if guard.history.set_conversation_info(&key, Some(cid), hint) {
+                c = true;
+            }
         }
-    }
-    if guard
-        .history
-        .sync_read_from_view_times(|id| view_times.get(id).copied())
-    {
-        changed = true;
-    }
-    if changed {
-        save_history(&guard.history);
-    }
+        if guard
+            .history
+            .sync_read_from_view_times(|id| view_times.get(id).copied())
+        {
+            c = true;
+        }
+        c
+    };
     changed
 }
 
@@ -382,8 +605,10 @@ pub fn spawn_annotation_watcher(
     stop_flag: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
+        let mut retry_counts: HashMap<String, u8> = HashMap::new();
+
         // Initial one-time backfill + read sync for unread items loaded from history.json.
-        if sync_annotations_once(&shared, true) {
+        if sync_annotations_once(&shared, true, &mut retry_counts) {
             unsafe {
                 let _ = PostMessageW(
                     HWND(hwnd_raw as *mut _),
@@ -392,6 +617,7 @@ pub fn spawn_annotation_watcher(
                     LPARAM(0),
                 );
             }
+            save_shared_history(&shared);
         }
 
         let dirs = crate::transcript::annotation_dirs();
@@ -409,26 +635,18 @@ pub fn spawn_annotation_watcher(
 
         while !stop_flag.load(Ordering::Relaxed) {
             if let Some(h) = handle {
-                let res = unsafe { WaitForSingleObject(h, 10_000) };
+                let res = unsafe { WaitForSingleObject(h, ANN_POLL_MS) };
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
                 if res == WAIT_OBJECT_0 {
-                    thread::sleep(Duration::from_millis(200));
-                    if sync_annotations_once(&shared, false) {
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_raw as *mut _),
-                                WM_APP_NOTIFS_UPDATED,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
+                    // Re-arm BEFORE sleeping/syncing so rapid annotation updates are never lost.
                     unsafe {
                         let _ = FindNextChangeNotification(h);
                     }
-                } else if sync_annotations_once(&shared, false) {
+                    thread::sleep(Duration::from_millis(ANN_DEBOUNCE_MS));
+                }
+                if sync_annotations_once(&shared, false, &mut retry_counts) {
                     unsafe {
                         let _ = PostMessageW(
                             HWND(hwnd_raw as *mut _),
@@ -437,13 +655,14 @@ pub fn spawn_annotation_watcher(
                             LPARAM(0),
                         );
                     }
+                    save_shared_history(&shared);
                 }
             } else {
-                thread::sleep(Duration::from_millis(10_000));
+                thread::sleep(Duration::from_millis(ANN_POLL_MS as u64));
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
-                if sync_annotations_once(&shared, false) {
+                if sync_annotations_once(&shared, false, &mut retry_counts) {
                     unsafe {
                         let _ = PostMessageW(
                             HWND(hwnd_raw as *mut _),
@@ -452,6 +671,7 @@ pub fn spawn_annotation_watcher(
                             LPARAM(0),
                         );
                     }
+                    save_shared_history(&shared);
                 }
             }
         }
@@ -462,4 +682,47 @@ pub fn spawn_annotation_watcher(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn read_shm_stamp_detects_header_changes_and_inconsistency() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("agy-notif-bar-shm-test-{stamp}.db-shm"));
+
+        let mut buf = [0u8; 96];
+        buf[0..48].fill(0x11);
+        buf[48..96].fill(0x11);
+        fs::write(&path, buf).unwrap();
+        let s1 = read_shm_stamp(&path).expect("valid consistent shm header");
+        assert!(s1.consistent);
+        assert_eq!(s1.hdr, [0x11; 48]);
+
+        // In-place change of WAL-index header copy with identical file length
+        buf[12] = 0x22; // iChange byte changed in copy 1 only -> inconsistent
+        fs::write(&path, buf).unwrap();
+        let s2 = read_shm_stamp(&path).expect("inconsistent shm header");
+        assert!(!s2.consistent);
+        assert_ne!(s1, s2);
+
+        // Both copies updated -> consistent again with new header
+        buf[48 + 12] = 0x22;
+        fs::write(&path, buf).unwrap();
+        let s3 = read_shm_stamp(&path).expect("updated consistent shm header");
+        assert!(s3.consistent);
+        assert_ne!(s1.hdr, s3.hdr);
+
+        // Truncated file -> None
+        fs::write(&path, [0u8; 40]).unwrap();
+        assert!(read_shm_stamp(&path).is_none());
+
+        let _ = fs::remove_file(&path);
+    }
 }
