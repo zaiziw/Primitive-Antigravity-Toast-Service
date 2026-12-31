@@ -351,8 +351,19 @@ enum PendingActionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PeekDisappearMode {
     Read,
-    Dismiss,
+    Close,
     Timeout,
+}
+
+fn apply_peek_disappear_to_history(
+    history: &mut crate::model::HistoryStore,
+    mode: PeekDisappearMode,
+    key: &str,
+) -> bool {
+    match mode {
+        PeekDisappearMode::Read => history.mark_read_single(key),
+        PeekDisappearMode::Close | PeekDisappearMode::Timeout => false,
+    }
 }
 
 pub(crate) struct LayeredSurface {
@@ -1613,6 +1624,7 @@ fn compute_scrollbar_thumb(
     content_h: f32,
     scroll_y: f32,
     max_scroll_y: f32,
+    bottom_anchored: bool,
 ) -> Option<(f32, f32)> {
     if !list_h.is_finite()
         || !content_h.is_finite()
@@ -1627,7 +1639,12 @@ fn compute_scrollbar_thumb(
     let track_h = (list_h - 8.0).max(4.0);
     let min_thumb = 24.0_f32.min(track_h);
     let thumb_h = (track_h * (list_h / content_h)).clamp(min_thumb, track_h);
-    let ratio = (scroll_y / max_scroll_y).clamp(0.0, 1.0);
+    let raw_ratio = (scroll_y / max_scroll_y).clamp(0.0, 1.0);
+    let ratio = if bottom_anchored {
+        1.0 - raw_ratio
+    } else {
+        raw_ratio
+    };
     let thumb_top = list_top + 4.0 + ratio * (track_h - thumb_h);
     Some((thumb_top, thumb_h))
 }
@@ -2850,7 +2867,7 @@ impl AppState {
         self.peek_hover_hold = true;
         let (text, rgb, delay) = match mode {
             PeekDisappearMode::Read => ("✓ READ // 已标为已读", COL_BLUE_BRIGHT, 180.0),
-            PeekDisappearMode::Dismiss => ("× DISMISSED // 已忽略", 0xCFD6DC, 160.0),
+            PeekDisappearMode::Close => ("× CLOSE // 已收回贴边", 0xCFD6DC, 150.0),
             PeekDisappearMode::Timeout => ("TIMEOUT // 自动收回", 0xCFD6DC, 150.0),
         };
         self.peek_ribbon = Some(RibbonState {
@@ -3811,21 +3828,13 @@ impl AppState {
                 match mode {
                     PeekDisappearMode::Read => {
                         if let Ok(mut guard) = self.shared.lock() {
-                            if guard.history.mark_read_single(&key) {
+                            if apply_peek_disappear_to_history(&mut guard.history, mode, &key) {
                                 save_history(&guard.history);
                             }
                         }
                         self.reload_items_cache();
                     }
-                    PeekDisappearMode::Dismiss => {
-                        if let Ok(mut guard) = self.shared.lock() {
-                            if guard.history.dismiss(&key) {
-                                save_history(&guard.history);
-                            }
-                        }
-                        self.reload_items_cache();
-                    }
-                    PeekDisappearMode::Timeout => {}
+                    PeekDisappearMode::Close | PeekDisappearMode::Timeout => {}
                 }
                 self.peek_ribbon = None;
                 self.busy_lock = false;
@@ -6137,6 +6146,7 @@ impl AppState {
                 total_content_h,
                 self.scroll_y,
                 self.max_scroll_y,
+                is_bottom,
             ) {
                 brush.SetColor(&color_hex(COL_TEXT, 0.28));
                 rt.FillRectangle(
@@ -6917,7 +6927,7 @@ unsafe fn wnd_proc_inner(
                         state.transition_to(ViewState::Expanded, false, true, Some(cur_pt));
                     }
                     HitTarget::PeekBody => state.trigger_peek_jump(),
-                    HitTarget::PeekClose => state.trigger_peek_disappear(PeekDisappearMode::Dismiss),
+                    HitTarget::PeekClose => state.trigger_peek_disappear(PeekDisappearMode::Close),
                     HitTarget::PeekRead => state.trigger_peek_disappear(PeekDisappearMode::Read),
                     HitTarget::PeekExpand => {
                         state.transition_to(ViewState::Expanded, false, true, Some(cur_pt));
@@ -7365,24 +7375,92 @@ mod tests {
 
     #[test]
     fn scrollbar_thumb_handles_small_and_degenerate_heights_without_panic() {
-        for &list_h in &[0.0f32, 10.0, 12.0, 15.0, 20.0, 24.0, 28.0, 31.9, 32.0, 200.0] {
-            let res = compute_scrollbar_thumb(94.0, list_h, 1000.0, 50.0, 500.0);
-            if list_h <= 12.0 {
-                assert_eq!(res, None, "expected None for list_h={list_h}");
-            } else {
-                let (top, thumb_h) = res.expect("expected Some thumb");
-                let track_h = (list_h - 8.0).max(4.0);
-                assert!(thumb_h > 0.0 && thumb_h <= track_h);
-                assert!(top >= 98.0 && top + thumb_h <= 98.0 + track_h + 0.001);
+        for &bottom_anchored in &[false, true] {
+            for &list_h in &[0.0f32, 10.0, 12.0, 15.0, 20.0, 24.0, 28.0, 31.9, 32.0, 200.0] {
+                let res =
+                    compute_scrollbar_thumb(94.0, list_h, 1000.0, 50.0, 500.0, bottom_anchored);
+                if list_h <= 12.0 {
+                    assert_eq!(res, None, "expected None for list_h={list_h}");
+                } else {
+                    let (top, thumb_h) = res.expect("expected Some thumb");
+                    let track_h = (list_h - 8.0).max(4.0);
+                    assert!(thumb_h > 0.0 && thumb_h <= track_h);
+                    assert!(top >= 98.0 && top + thumb_h <= 98.0 + track_h + 0.001);
+                }
             }
-        }
 
-        assert_eq!(compute_scrollbar_thumb(94.0, f32::NAN, 1000.0, 0.0, 500.0), None);
-        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, f32::NAN, 0.0, 500.0), None);
-        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 1000.0, f32::NAN, 500.0), None);
-        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 1000.0, 0.0, f32::NAN), None);
-        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 1000.0, 0.0, 0.5), None);
-        assert_eq!(compute_scrollbar_thumb(94.0, 200.0, 0.0, 0.0, 500.0), None);
+            assert_eq!(
+                compute_scrollbar_thumb(94.0, f32::NAN, 1000.0, 0.0, 500.0, bottom_anchored),
+                None
+            );
+            assert_eq!(
+                compute_scrollbar_thumb(94.0, 200.0, f32::NAN, 0.0, 500.0, bottom_anchored),
+                None
+            );
+            assert_eq!(
+                compute_scrollbar_thumb(94.0, 200.0, 1000.0, f32::NAN, 500.0, bottom_anchored),
+                None
+            );
+            assert_eq!(
+                compute_scrollbar_thumb(94.0, 200.0, 1000.0, 0.0, f32::NAN, bottom_anchored),
+                None
+            );
+            assert_eq!(
+                compute_scrollbar_thumb(94.0, 200.0, 1000.0, 0.0, 0.5, bottom_anchored),
+                None
+            );
+            assert_eq!(
+                compute_scrollbar_thumb(94.0, 200.0, 0.0, 0.0, 500.0, bottom_anchored),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn scrollbar_thumb_inverts_position_when_bottom_anchored() {
+        let list_top = 100.0_f32;
+        let list_h = 200.0_f32;
+        let content_h = 1000.0_f32;
+        let max_scroll_y = 800.0_f32;
+
+        // Top-anchored (Right / Left / Top dock)
+        let (top_0, h_0) =
+            compute_scrollbar_thumb(list_top, list_h, content_h, 0.0, max_scroll_y, false).unwrap();
+        let (top_mid, _) =
+            compute_scrollbar_thumb(list_top, list_h, content_h, 400.0, max_scroll_y, false)
+                .unwrap();
+        let (top_max, h_max) = compute_scrollbar_thumb(
+            list_top,
+            list_h,
+            content_h,
+            max_scroll_y,
+            max_scroll_y,
+            false,
+        )
+        .unwrap();
+        assert!((top_0 - (list_top + 4.0)).abs() < 0.001);
+        assert!(((top_max + h_max) - (list_top + list_h - 4.0)).abs() < 0.001);
+        assert!(top_0 < top_mid && top_mid < top_max);
+        assert!((h_0 - h_max).abs() < 0.001);
+
+        // Bottom-anchored (Bottom dock): scroll_y == 0 sits at bottom, increasing scroll_y moves up
+        let (b_0, bh_0) =
+            compute_scrollbar_thumb(list_top, list_h, content_h, 0.0, max_scroll_y, true).unwrap();
+        let (b_mid, _) =
+            compute_scrollbar_thumb(list_top, list_h, content_h, 400.0, max_scroll_y, true)
+                .unwrap();
+        let (b_max, _) = compute_scrollbar_thumb(
+            list_top,
+            list_h,
+            content_h,
+            max_scroll_y,
+            max_scroll_y,
+            true,
+        )
+        .unwrap();
+        assert!(((b_0 + bh_0) - (list_top + list_h - 4.0)).abs() < 0.001);
+        assert!((b_max - (list_top + 4.0)).abs() < 0.001);
+        assert!(b_0 > b_mid && b_mid > b_max);
     }
 
     #[test]
@@ -7438,5 +7516,51 @@ mod tests {
         assert_eq!(format_card_foot_conv_label(Some("   ")), "/c/--");
         assert_eq!(format_card_foot_conv_label(Some("")), "/c/--");
         assert_eq!(format_card_foot_conv_label(None), "/c/--");
+    }
+
+    #[test]
+    fn peek_disappear_close_and_timeout_preserve_unread_state() {
+        use crate::model::{classify_notification, HistoryStore};
+
+        let mut store = HistoryStore::default();
+        let item = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cargo test".into()],
+            1,
+            "peek-close-test",
+            134_429_265_309_689_373,
+        );
+        let key = item.key.clone();
+        assert!(store.merge_fetched(vec![item]));
+
+        // Close leaves the notification intact and unread, without adding to dismissed_keys.
+        assert!(!apply_peek_disappear_to_history(
+            &mut store,
+            PeekDisappearMode::Close,
+            &key
+        ));
+        assert_eq!(store.items.len(), 1);
+        assert!(!store.items[0].read);
+        assert!(store.dismissed_keys.is_empty());
+
+        // Timeout behaves identically: intact and unread.
+        assert!(!apply_peek_disappear_to_history(
+            &mut store,
+            PeekDisappearMode::Timeout,
+            &key
+        ));
+        assert_eq!(store.items.len(), 1);
+        assert!(!store.items[0].read);
+        assert!(store.dismissed_keys.is_empty());
+
+        // Read marks it read while keeping it in history.
+        assert!(apply_peek_disappear_to_history(
+            &mut store,
+            PeekDisappearMode::Read,
+            &key
+        ));
+        assert_eq!(store.items.len(), 1);
+        assert!(store.items[0].read);
+        assert!(store.dismissed_keys.is_empty());
     }
 }

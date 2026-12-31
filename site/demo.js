@@ -1470,7 +1470,6 @@
   el.peekCloseBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     stopAutoDemo();
-    state.items = state.items.filter((i) => i.id !== state.peekItemId);
     setView(unreadItems().length > 0 ? 'standby' : 'silent');
   });
   el.peekBody.addEventListener('click', () => {

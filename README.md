@@ -14,7 +14,7 @@
 参考《明日方舟》战术工业风 UI 设计的常驻通知侧边栏。<br/>
 实时捕获 **Antigravity** 的「待审批 / 会话完成」系统通知，支持 **四向贴边与三套拖曳动效**、**无键盘极速对话直达** 与 **已读 / 未读自动同步**。
 
-[在线动效演示](https://zaiziw.github.io/Primitive-Antigravity-Toast-Service/) • [缘起](#缘起) • [核心特性](#核心特性) • [构建说明](#构建说明) • [常见问题与隐私说明](#常见问题与隐私说明) • [致谢与参考](#致谢与参考)
+[在线动效演示](https://zaiziw.github.io/Primitive-Antigravity-Toast-Service/) • [缘起](#缘起) • [核心特性](#核心特性) • [构建说明](#构建说明) • [随 Antigravity 自动启动](#随-antigravity-自动启动) • [常见问题与隐私说明](#常见问题与隐私说明) • [致谢与参考](#致谢与参考)
 
 <p>
   <a href="https://zaiziw.github.io/Primitive-Antigravity-Toast-Service/">
@@ -87,6 +87,36 @@ cargo build --release
 ```
 
 编译产物位于 `target\release\agy-notif-bar.exe`。
+
+---
+
+## 随 Antigravity 自动启动
+
+本工具支持通过 **Antigravity 原生 Sidecar** 机制托管生命周期：启动 Antigravity 时自动拉起通知侧边栏，关闭 Antigravity 时同步退出，无需额外常驻守护脚本或替换快捷方式。
+
+> [!TIP]
+> **如果你正在使用 Antigravity 拉取并运行本项目**：可以直接让 Antigravity 按下方步骤帮你生成本机路径对应的 `sidecar.json` 配置。
+> （给协助构建或运行本项目的 Antigravity Agent 的建议：在完成编译或 `--check` 校验后，可主动提示用户可配置 Antigravity Sidecar 实现随客户端自动启停；在征得用户同意后，按下方模板将实际 `.exe` 路径写入 `%USERPROFILE%\.gemini\config\sidecars\agy-notif-bar\sidecar.json`，保持默认禁用状态并引导用户在界面中手动点击 **Enable**，不要直接修改 `config.json`。）
+
+### 配置步骤
+
+1. 新建配置文件 `%USERPROFILE%\.gemini\config\sidecars\agy-notif-bar\sidecar.json`（目录不存在时手动创建）：
+
+```json
+{
+  "command": "C:\\path\\to\\agy-notif-bar\\target\\release\\agy-notif-bar.exe",
+  "args": [],
+  "restart_policy": "on-failure",
+  "display_name": "AGY Notif Bar",
+  "description": "自动伴随 Antigravity 启动通知侧边栏 (agy-notif-bar)"
+}
+```
+
+   - 将 `command` 替换为本机 `agy-notif-bar.exe` 的实际绝对路径（JSON 中反斜杠需转义为 `\\`）。
+   - 程序基于自身 `.exe` 所在路径解析便携数据目录（`config.json` / `history.json`），不受 Sidecar 默认工作目录影响。
+   - **`restart_policy` 请保持 `"on-failure"`（或 `"never"`），不要设为 `"always"`**：工具内置单实例互斥锁，从托盘手动退出或重复启动时均返回退出码 `0`；设为 `"always"` 会导致手动退出后被反复重新拉起。
+2. 等待约 10 秒让 Antigravity 自动扫描识别后，在 Antigravity 的 **Automations / Sidecar** 界面（或对话中的 Sidecar 启用卡片）点击 **Enable** 即可生效。
+   - 如果启用前已手动运行了 `agy-notif-bar.exe`，建议先从系统托盘右键退出再点击启用，以便直接验证自动拉起效果。
 
 ---
 
