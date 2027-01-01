@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -20,10 +21,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-    ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HICON, ICONINFO, SPI_GETCLIENTAREAANIMATION,
-    SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOOLWINDOW,
+    CreateIconIndirect, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    LoadImageW, SetForegroundWindow, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HICON,
+    ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOOLWINDOW,
 };
 
 const MONITORINFOF_PRIMARY: u32 = 1;
@@ -803,76 +805,129 @@ pub fn acquire_single_instance_mutex() -> Option<HANDLE> {
     }
 }
 
-/// Procedurally builds a crisp 32x32 AK/UI `PA` tray icon (chamfered dark graphite with `#FFD802` border & lettering).
-pub fn create_tray_icon() -> Option<HICON> {
-    const SIZE: i32 = 32;
-    let mut pixels = vec![0u32; (SIZE * SIZE) as usize];
+const APP_ICON_RES_ID: usize = 1;
+const TRAY_UNREAD_RES_ID: usize = 2;
+const TRAY_STANDBY_RES_ID: usize = 3;
 
-    const BG_GRAPHITE: u32 = 0xFF1D2126;
-    const ACCENT_YELLOW: u32 = 0xFFFFD802;
+fn load_embedded_icon(res_id: usize, cx: i32, cy: i32) -> Option<HICON> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).ok()?;
+        let handle = LoadImageW(
+            hinstance,
+            PCWSTR(res_id as *const u16),
+            IMAGE_ICON,
+            cx.max(16),
+            cy.max(16),
+            LR_DEFAULTCOLOR,
+        )
+        .ok()?;
+        if handle.0.is_null() {
+            return None;
+        }
+        Some(HICON(handle.0))
+    }
+}
 
-    // Chamfered square: cut top-right 6px at 45°
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let in_box = x >= 1 && x <= 30 && y >= 1 && y <= 30;
-            if !in_box {
-                continue;
-            }
-            // Top-right 6px chamfer triangle outside
-            let cut_sum = (30 - x) + (y - 1);
-            if cut_sum < 6 {
-                continue;
-            }
-            let on_border = x <= 2
-                || x >= 29
-                || y <= 2
-                || y >= 29
-                || cut_sum <= 8;
-            let idx = (y * SIZE + x) as usize;
-            pixels[idx] = if on_border { ACCENT_YELLOW } else { BG_GRAPHITE };
+/// Loads the large application window icon from the embedded `pats.ico` resource (ID 1).
+pub fn load_app_icon() -> Option<HICON> {
+    unsafe {
+        let cx = GetSystemMetrics(SM_CXICON);
+        let cy = GetSystemMetrics(SM_CYICON);
+        load_embedded_icon(APP_ICON_RES_ID, cx, cy)
+    }
+}
+
+fn point_in_poly(px: f32, py: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if ((yi > py) != (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Loads the small system tray icon for the requested `ShellTone` from embedded multi-size `.ico` resources:
+/// - `Caution` -> ID 1 (`pats.ico`, yellow diamond)
+/// - `Unread`  -> ID 2 (`pats-unread.ico`, cyan-blue diamond)
+/// - `Standby` -> ID 3 (`pats-standby.ico`, no diamond)
+/// Falls back to a procedural 32x32 S1 icon when no resource is linked (e.g. unit tests).
+pub fn create_tray_icon_for_tone(tone: crate::anim::ShellTone) -> Option<HICON> {
+    let res_id = match tone {
+        crate::anim::ShellTone::Caution => APP_ICON_RES_ID,
+        crate::anim::ShellTone::Unread => TRAY_UNREAD_RES_ID,
+        crate::anim::ShellTone::Standby => TRAY_STANDBY_RES_ID,
+    };
+    unsafe {
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        if let Some(icon) = load_embedded_icon(res_id, cx, cy) {
+            return Some(icon);
         }
     }
 
-    // Crisp 5x7 bitmap glyphs scaled 2x -> 10x14 each, placed side by side inside 32x32
-    const GLYPH_P: [&str; 7] = [
-        "11110",
-        "10001",
-        "10001",
-        "11110",
-        "10000",
-        "10000",
-        "10000",
-    ];
-    const GLYPH_A: [&str; 7] = [
-        "01110",
-        "10001",
-        "10001",
-        "11111",
-        "10001",
-        "10001",
-        "10001",
-    ];
+    const SIZE: i32 = 32;
+    let mut pixels = vec![0u32; (SIZE * SIZE) as usize];
 
-    let mut draw_glyph = |glyph: &[&str; 7], ox: i32, oy: i32| {
-        for (gy, row) in glyph.iter().enumerate() {
-            for (gx, ch) in row.bytes().enumerate() {
-                if ch == b'1' {
-                    for dy in 0..2 {
-                        for dx in 0..2 {
-                            let px = ox + gx as i32 * 2 + dx;
-                            let py = oy + gy as i32 * 2 + dy;
-                            if px >= 0 && px < SIZE && py >= 0 && py < SIZE {
-                                pixels[(py * SIZE + px) as usize] = ACCENT_YELLOW;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    const ARCH_POLY: [(f32, f32); 9] = [
+        (22.0, 6.0),
+        (42.0, 6.0),
+        (62.0, 58.0),
+        (53.0, 58.0),
+        (47.0, 41.0),
+        (32.0, 33.0),
+        (17.0, 41.0),
+        (11.0, 58.0),
+        (2.0, 58.0),
+    ];
+    const YELLOW_POLY: [(f32, f32); 4] = [(18.0, 0.0), (64.0, 0.0), (64.0, 35.0), (12.0, 18.0)];
+    const DIA_FRONT: [(f32, f32); 4] = [(32.0, 40.8), (40.4, 49.2), (32.0, 57.6), (23.6, 49.2)];
+    const DIA_BACK: [(f32, f32); 4] = [(32.0, 42.8), (40.4, 51.2), (32.0, 59.6), (23.6, 51.2)];
+
+    const COL_BACK: u32 = 0xFF1E2630;
+    const COL_BLUE: u32 = 0xFF0098DC;
+    const COL_CYAN: u32 = 0xFF2BC0FF;
+    const COL_YELLOW: u32 = 0xFFFFD802;
+
+    let dia_color = match tone {
+        crate::anim::ShellTone::Caution => Some(COL_YELLOW),
+        crate::anim::ShellTone::Unread => Some(COL_CYAN),
+        crate::anim::ShellTone::Standby => None,
     };
 
-    draw_glyph(&GLYPH_P, 5, 9);
-    draw_glyph(&GLYPH_A, 17, 9);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let vx = (x as f32 + 0.5) * 64.0 / (SIZE as f32);
+            let vy = (y as f32 + 0.5) * 64.0 / (SIZE as f32);
+            let mut col = 0u32;
+            let lx = vx;
+            let ly_back = vy - 1.5;
+            if point_in_poly(lx, ly_back, &ARCH_POLY) {
+                col = COL_BACK;
+            }
+            let ly = vy + 1.5;
+            if point_in_poly(lx, ly, &ARCH_POLY) {
+                col = if point_in_poly(lx, ly, &YELLOW_POLY) {
+                    COL_YELLOW
+                } else {
+                    COL_BLUE
+                };
+            }
+            if let Some(dc) = dia_color {
+                if point_in_poly(vx, vy, &DIA_BACK) {
+                    col = COL_BACK;
+                }
+                if point_in_poly(vx, vy, &DIA_FRONT) {
+                    col = dc;
+                }
+            }
+            pixels[(y * SIZE + x) as usize] = col;
+        }
+    }
 
     unsafe {
         let bmi = BITMAPINFO {
@@ -918,6 +973,11 @@ pub fn create_tray_icon() -> Option<HICON> {
         let _ = DeleteObject(hbm_mask);
         icon
     }
+}
+
+#[allow(dead_code)]
+pub fn create_tray_icon() -> Option<HICON> {
+    create_tray_icon_for_tone(crate::anim::ShellTone::Caution)
 }
 
 #[cfg(test)]
@@ -1232,5 +1292,20 @@ mod tests {
         let (wl, oxl, _) = compute_layered_window_rect(sl, work, DockEdge::Left, 48);
         assert_eq!(wl.left, work.left);
         assert_eq!(oxl, 0);
+    }
+
+    #[test]
+    fn create_tray_icon_returns_valid_icon() {
+        for tone in [
+            crate::anim::ShellTone::Caution,
+            crate::anim::ShellTone::Unread,
+            crate::anim::ShellTone::Standby,
+        ] {
+            let icon = create_tray_icon_for_tone(tone).expect("tray icon should succeed");
+            assert!(!icon.0.is_null());
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(icon);
+            }
+        }
     }
 }

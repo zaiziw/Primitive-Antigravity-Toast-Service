@@ -15,6 +15,7 @@ pub struct AnnotationMeta {
     pub title: Option<String>,
     pub last_user_view_secs: Option<i64>,
     pub archived: bool,
+    pub marked_as_unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +190,19 @@ pub fn parse_annotation_pbtxt(text: &str) -> AnnotationMeta {
         }
     }
 
+    if let Some(after_unread) = find_top_level_field(text, "marked_as_unread:") {
+        let val = text[after_unread..].trim_start();
+        if val.starts_with("true")
+            && val
+                .as_bytes()
+                .get(4)
+                .map(|&b| !is_ident_char(b))
+                .unwrap_or(true)
+        {
+            meta.marked_as_unread = true;
+        }
+    }
+
     meta
 }
 
@@ -214,6 +228,207 @@ fn read_annotation_in_roots(roots: &[PathBuf], conv_id: &str) -> Option<Annotati
 pub fn read_last_user_view_secs(conv_id: &str) -> Option<i64> {
     let roots = default_agy_roots();
     read_annotation_in_roots(&roots, conv_id).and_then(|m| m.last_user_view_secs)
+}
+
+const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
+
+fn mtime_unix_secs_and_filetime(meta: &fs::Metadata) -> (i64, i64) {
+    let Ok(modified) = meta.modified() else {
+        return (0, 0);
+    };
+    let Ok(dur) = modified.duration_since(UNIX_EPOCH) else {
+        return (0, 0);
+    };
+    let secs = dur.as_secs() as i64;
+    let nanos = dur.subsec_nanos() as i64;
+    let ft = FILETIME_UNIX_EPOCH
+        .saturating_add(secs.saturating_mul(10_000_000))
+        .saturating_add(nanos / 100);
+    (secs, ft)
+}
+
+fn resolve_title_for_conv(root: &Path, conv_id: &str, meta: &AnnotationMeta) -> String {
+    if let Some(title) = meta.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return title.to_string();
+    }
+    let transcript_path = root
+        .join("brain")
+        .join(conv_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    if let Some(snippet) =
+        read_head_utf8(&transcript_path, HEAD_MAX_BYTES).and_then(|h| extract_first_user_snippet_from_str(&h))
+    {
+        return snippet;
+    }
+    let short_id: String = conv_id.chars().take(8).collect();
+    format!("会话 {short_id}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationUnreadSignal {
+    pub conv_id: String,
+    pub title: String,
+    pub mtime_secs: i64,
+    pub mtime_filetime: i64,
+    pub last_user_view_secs: Option<i64>,
+    pub is_fresh_transition: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AnnotationScanSnapshot {
+    pub active_unread: Vec<AnnotationUnreadSignal>,
+    pub active_unread_ids: HashSet<String>,
+    pub meta_by_id: HashMap<String, AnnotationMeta>,
+}
+
+struct CachedAnnEntry {
+    mtime_secs: i64,
+    mtime_filetime: i64,
+    len: u64,
+    conv_id: String,
+    root_idx: usize,
+    meta: AnnotationMeta,
+    resolved_title: Option<String>,
+}
+
+pub struct AnnotationUnreadScanner {
+    roots: Vec<PathBuf>,
+    cache: HashMap<PathBuf, CachedAnnEntry>,
+}
+
+impl AnnotationUnreadScanner {
+    pub fn new() -> Self {
+        Self::with_roots(default_agy_roots())
+    }
+
+    pub fn with_roots(roots: Vec<PathBuf>) -> Self {
+        Self {
+            roots,
+            cache: HashMap::new(),
+        }
+    }
+
+    pub fn scan(&mut self) -> AnnotationScanSnapshot {
+        let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+        let mut fresh_paths: HashSet<PathBuf> = HashSet::new();
+
+        for (root_idx, root) in self.roots.iter().enumerate() {
+            let ann_dir = root.join("annotations");
+            let Ok(entries) = fs::read_dir(&ann_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let fname_os = entry.file_name();
+                let Some(fname) = fname_os.to_str() else {
+                    continue;
+                };
+                let Some(conv_id) = fname.strip_suffix(".pbtxt") else {
+                    continue;
+                };
+                if !is_safe_conv_id(conv_id) {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(fs_meta) = entry.metadata() else {
+                    continue;
+                };
+                let len = fs_meta.len();
+                let (mtime_secs, mtime_filetime) = mtime_unix_secs_and_filetime(&fs_meta);
+                seen_paths.insert(path.clone());
+
+                let unchanged = self
+                    .cache
+                    .get(&path)
+                    .map(|c| c.mtime_filetime == mtime_filetime && c.len == len)
+                    .unwrap_or(false);
+                if unchanged {
+                    continue;
+                }
+
+                let Some(parsed) = read_annotation_file(&path) else {
+                    continue;
+                };
+                let (prev_unread, prev_title, prev_resolved) = match self.cache.get(&path) {
+                    Some(c) => (
+                        c.meta.marked_as_unread,
+                        c.meta.title.clone(),
+                        c.resolved_title.clone(),
+                    ),
+                    None => (false, None, None),
+                };
+                if !prev_unread && parsed.marked_as_unread {
+                    fresh_paths.insert(path.clone());
+                }
+                let resolved_title = if parsed.title == prev_title {
+                    prev_resolved
+                } else {
+                    None
+                };
+                self.cache.insert(
+                    path,
+                    CachedAnnEntry {
+                        mtime_secs,
+                        mtime_filetime,
+                        len,
+                        conv_id: conv_id.to_string(),
+                        root_idx,
+                        meta: parsed,
+                        resolved_title,
+                    },
+                );
+            }
+        }
+
+        self.cache.retain(|p, _| seen_paths.contains(p));
+
+        let mut snap = AnnotationScanSnapshot::default();
+        for (path, entry) in self.cache.iter_mut() {
+            snap.meta_by_id
+                .entry(entry.conv_id.clone())
+                .and_modify(|existing| {
+                    if !existing.marked_as_unread && entry.meta.marked_as_unread {
+                        *existing = entry.meta.clone();
+                    }
+                })
+                .or_insert_with(|| entry.meta.clone());
+
+            if !entry.meta.marked_as_unread {
+                continue;
+            }
+            if entry.resolved_title.is_none() {
+                if let Some(root) = self.roots.get(entry.root_idx) {
+                    entry.resolved_title =
+                        Some(resolve_title_for_conv(root, &entry.conv_id, &entry.meta));
+                }
+            }
+            let title = entry
+                .resolved_title
+                .clone()
+                .unwrap_or_else(|| {
+                    let short_id: String = entry.conv_id.chars().take(8).collect();
+                    format!("会话 {short_id}")
+                });
+            snap.active_unread_ids.insert(entry.conv_id.clone());
+            snap.active_unread.push(AnnotationUnreadSignal {
+                conv_id: entry.conv_id.clone(),
+                title,
+                mtime_secs: entry.mtime_secs,
+                mtime_filetime: entry.mtime_filetime,
+                last_user_view_secs: entry.meta.last_user_view_secs,
+                is_fresh_transition: fresh_paths.contains(path),
+            });
+        }
+
+        snap
+    }
+}
+
+impl Default for AnnotationUnreadScanner {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn mtime_unix_secs(meta: &fs::Metadata) -> i64 {
@@ -970,6 +1185,18 @@ impl TranscriptResolver {
         }
         None
     }
+
+    pub fn read_annotation_meta(&mut self, conv_id: &str) -> Option<AnnotationMeta> {
+        if !is_safe_conv_id(conv_id) {
+            return None;
+        }
+        for root_idx in 0..self.roots.len() {
+            if let Some(meta) = self.read_annotation_cached(root_idx, conv_id) {
+                return Some(meta.clone());
+            }
+        }
+        None
+    }
 }
 
 impl Default for TranscriptResolver {
@@ -1219,5 +1446,105 @@ mod tests {
             r#"工作区除 "Peek" 改动外，还有未提交文件，希望如何提交？"#,
             true
         ));
+    }
+
+    #[test]
+    fn parse_pbtxt_handles_marked_as_unread() {
+        let t = r#"title:"Alpha" marked_as_unread:true last_user_view_time:{seconds:100 nanos:0}"#;
+        assert!(parse_annotation_pbtxt(t).marked_as_unread);
+
+        let f = r#"title:"Beta" marked_as_unread:false last_user_view_time:{seconds:100 nanos:0}"#;
+        assert!(!parse_annotation_pbtxt(f).marked_as_unread);
+
+        let absent = r#"title:"Gamma" last_user_view_time:{seconds:100 nanos:0}"#;
+        assert!(!parse_annotation_pbtxt(absent).marked_as_unread);
+    }
+
+    #[test]
+    fn annotation_unread_scanner_tracks_transitions_and_title_fallback() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("agy-notif-bar-scanner-test-{stamp}"));
+        let ann_dir = root.join("annotations");
+        let log_old = root
+            .join("brain")
+            .join("conv-notitle")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&ann_dir).unwrap();
+        fs::create_dir_all(&log_old).unwrap();
+
+        let p_a = ann_dir.join("conv-a.pbtxt");
+        let p_notitle = ann_dir.join("conv-notitle.pbtxt");
+        fs::write(
+            &p_a,
+            r#"title:"Conv A" marked_as_unread:false last_user_view_time:{seconds:100 nanos:0}"#,
+        )
+        .unwrap();
+        fs::write(&p_notitle, r#"marked_as_unread:true"#).unwrap();
+        fs::write(
+            log_old.join("transcript.jsonl"),
+            r#"{"type":"USER_INPUT","content":"<USER_REQUEST>老对话回退标题测试</USER_REQUEST>"}"#,
+        )
+        .unwrap();
+
+        let mut scanner = AnnotationUnreadScanner::with_roots(vec![root.clone()]);
+
+        // Scan 1: conv-notitle is initially marked_as_unread:true and falls back to transcript snippet
+        let s1 = scanner.scan();
+        assert_eq!(s1.active_unread.len(), 1);
+        assert_eq!(s1.active_unread[0].conv_id, "conv-notitle");
+        assert_eq!(s1.active_unread[0].title, "老对话回退标题测试");
+        assert!(s1.active_unread[0].is_fresh_transition);
+        assert!(s1.active_unread_ids.contains("conv-notitle"));
+        assert!(!s1.active_unread_ids.contains("conv-a"));
+
+        // Scan 2: unchanged files -> is_fresh_transition is false
+        let s2 = scanner.scan();
+        assert_eq!(s2.active_unread.len(), 1);
+        assert!(!s2.active_unread[0].is_fresh_transition);
+
+        // Toggle conv-a false -> true (ensure length/mtime changes)
+        fs::write(
+            &p_a,
+            r#"title:"Conv A" marked_as_unread:true last_user_view_time:{seconds:100 nanos:0} plan_execute:true"#,
+        )
+        .unwrap();
+        let s3 = scanner.scan();
+        let sig_a = s3
+            .active_unread
+            .iter()
+            .find(|x| x.conv_id == "conv-a")
+            .expect("conv-a should be active unread");
+        assert!(sig_a.is_fresh_transition);
+
+        // Rename conv-a while staying marked_as_unread:true -> NOT a fresh transition
+        fs::write(
+            &p_a,
+            r#"title:"Conv A Renamed" marked_as_unread:true last_user_view_time:{seconds:100 nanos:0} plan_execute:true"#,
+        )
+        .unwrap();
+        let s4 = scanner.scan();
+        let sig_a2 = s4
+            .active_unread
+            .iter()
+            .find(|x| x.conv_id == "conv-a")
+            .expect("conv-a still active");
+        assert_eq!(sig_a2.title, "Conv A Renamed");
+        assert!(!sig_a2.is_fresh_transition);
+
+        // Clear conv-a true -> false
+        fs::write(
+            &p_a,
+            r#"title:"Conv A Renamed" marked_as_unread:false last_user_view_time:{seconds:200 nanos:0} plan_execute:true"#,
+        )
+        .unwrap();
+        let s5 = scanner.scan();
+        assert!(!s5.active_unread_ids.contains("conv-a"));
+        assert!(s5.meta_by_id.get("conv-a").is_some_and(|m| !m.marked_as_unread));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

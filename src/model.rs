@@ -2,7 +2,7 @@ use chrono::{DateTime, Local, TimeZone};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ pub enum NotifKind {
     Approval,
     Question,
     Finished,
+    ManualUnread,
     Other,
 }
 
@@ -226,12 +227,30 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualUnreadInput {
+    pub conv_id: String,
+    pub title: String,
+    pub mtime_secs: i64,
+    pub mtime_filetime: i64,
+    pub last_user_view_secs: Option<i64>,
+    pub is_fresh_transition: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManualUnreadSyncResult {
+    pub changed: bool,
+    pub silent_keys: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryStore {
     #[serde(default)]
     pub items: Vec<NotifItem>,
     #[serde(default)]
     pub dismissed_keys: Vec<String>,
+    #[serde(default)]
+    pub handled_manual_unread: HashMap<String, i64>,
 }
 
 impl HistoryStore {
@@ -274,15 +293,22 @@ impl HistoryStore {
         }
     }
 
-    pub fn clear_visible(&mut self) -> bool {
-        if self.items.is_empty() {
-            return false;
+    pub fn clear_read(&mut self) -> usize {
+        let removed: Vec<String> = self
+            .items
+            .iter()
+            .filter(|i| i.read)
+            .map(|i| i.key.clone())
+            .collect();
+        if removed.is_empty() {
+            return 0;
         }
-        let removed: Vec<String> = self.items.drain(..).map(|i| i.key).collect();
+        self.items.retain(|i| !i.read);
+        let count = removed.len();
         for key in removed {
             self.push_dismissed(key);
         }
-        true
+        count
     }
 
     pub fn mark_read_single(&mut self, key: &str) -> bool {
@@ -370,9 +396,185 @@ impl HistoryStore {
         changed
     }
 
-    pub fn sync_read_from_view_times<F>(&mut self, lookup_view_secs: F) -> bool
+    pub fn sync_manual_unread(
+        &mut self,
+        active: &[ManualUnreadInput],
+        active_ids: &HashSet<String>,
+        is_initial: bool,
+        now_secs: i64,
+    ) -> ManualUnreadSyncResult {
+        let mut changed = false;
+        let mut silent_keys = Vec::new();
+        let mut needs_sort = false;
+
+        // 1. Cleared (marked_as_unread: true -> false or pbtxt removed)
+        let cleared: Vec<String> = self
+            .handled_manual_unread
+            .keys()
+            .filter(|cid| !active_ids.contains(cid.as_str()))
+            .cloned()
+            .collect();
+        for cid in cleared {
+            self.handled_manual_unread.remove(&cid);
+            changed = true;
+            for item in &mut self.items {
+                if !item.read
+                    && item.is_antigravity()
+                    && item.conversation_id.as_deref() == Some(cid.as_str())
+                {
+                    item.read = true;
+                    item.manual_unread_floor = 0;
+                }
+            }
+        }
+
+        // 2. Active marked_as_unread: true items
+        for sig in active {
+            let eff_secs = if sig.mtime_secs > 0 {
+                sig.mtime_secs
+            } else {
+                now_secs
+            };
+            let eff_ft = if sig.mtime_filetime > FILETIME_UNIX_EPOCH {
+                sig.mtime_filetime
+            } else {
+                unix_secs_to_filetime(eff_secs)
+            };
+            let prev_stamp = self.handled_manual_unread.get(&sig.conv_id).copied();
+            let should_trigger = if is_initial {
+                prev_stamp != Some(eff_ft)
+            } else {
+                sig.is_fresh_transition || prev_stamp.is_none()
+            };
+
+            if !should_trigger {
+                if prev_stamp != Some(eff_ft) {
+                    self.handled_manual_unread
+                        .insert(sig.conv_id.clone(), eff_ft);
+                    changed = true;
+                }
+                if !sig.title.is_empty() {
+                    for item in &mut self.items {
+                        if !item.read
+                            && item.is_antigravity()
+                            && item.kind == NotifKind::ManualUnread
+                            && item.conversation_id.as_deref() == Some(sig.conv_id.as_str())
+                            && (item.title != sig.title
+                                || item.conversation_hint.as_deref() != Some(sig.title.as_str()))
+                        {
+                            item.title = sig.title.clone();
+                            item.conversation_hint = Some(sig.title.clone());
+                            changed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            self.handled_manual_unread
+                .insert(sig.conv_id.clone(), eff_ft);
+            changed = true;
+            let floor = sig.last_user_view_secs.unwrap_or(0).max(eff_secs);
+
+            // (a) Already has an unread Antigravity item for this conversation
+            if let Some(unread_idx) = self.items.iter().position(|i| {
+                !i.read
+                    && i.is_antigravity()
+                    && i.conversation_id.as_deref() == Some(sig.conv_id.as_str())
+            }) {
+                let item = &mut self.items[unread_idx];
+                item.manual_unread_floor = item.manual_unread_floor.max(floor);
+                if item.conversation_hint.is_none() && !sig.title.is_empty() {
+                    item.apply_conversation_hint(sig.title.clone());
+                }
+                continue;
+            }
+
+            // (b) Reuse existing read Antigravity item (prefer non-caution)
+            let reuse_idx = self
+                .items
+                .iter()
+                .position(|i| {
+                    i.is_antigravity()
+                        && !i.kind.is_action_required()
+                        && i.conversation_id.as_deref() == Some(sig.conv_id.as_str())
+                })
+                .or_else(|| {
+                    self.items.iter().position(|i| {
+                        i.is_antigravity()
+                            && i.conversation_id.as_deref() == Some(sig.conv_id.as_str())
+                    })
+                });
+
+            if let Some(idx) = reuse_idx {
+                let item = &mut self.items[idx];
+                item.read = false;
+                item.manual_unread_floor = floor;
+                item.arrival_unix_secs = eff_secs;
+                item.arrival_filetime = eff_ft;
+                if !sig.title.is_empty() {
+                    if item.kind == NotifKind::ManualUnread {
+                        item.title = sig.title.clone();
+                        item.conversation_hint = Some(sig.title.clone());
+                    } else if item.conversation_hint.is_none() {
+                        item.apply_conversation_hint(sig.title.clone());
+                    }
+                }
+                silent_keys.push(item.key.clone());
+                needs_sort = true;
+            } else {
+                // (c) Create a new ManualUnread item for old/dismissed conversations
+                let key = format!("antigravity.manual_unread:{}", sig.conv_id);
+                self.dismissed_keys.retain(|k| k != &key);
+                self.items.push(NotifItem {
+                    key: key.clone(),
+                    app_id: "electron.app.Antigravity".to_string(),
+                    kind: NotifKind::ManualUnread,
+                    badge: "标为未读".to_string(),
+                    title: sig.title.clone(),
+                    body: "在 Antigravity 中标为未读，点击跳转对话".to_string(),
+                    conversation_hint: Some(sig.title.clone()),
+                    arrival_unix_secs: eff_secs,
+                    arrival_filetime: eff_ft,
+                    read: false,
+                    conversation_id: Some(sig.conv_id.clone()),
+                    manual_unread_floor: floor,
+                });
+                silent_keys.push(key);
+                needs_sort = true;
+            }
+        }
+
+        if needs_sort {
+            self.items
+                .sort_by(|a, b| b.arrival_filetime.cmp(&a.arrival_filetime));
+            if self.items.len() > MAX_ITEMS {
+                self.items.truncate(MAX_ITEMS);
+            }
+        }
+
+        if self.handled_manual_unread.len() > MAX_DISMISSED {
+            let mut entries: Vec<(i64, String)> = self
+                .handled_manual_unread
+                .iter()
+                .map(|(k, v)| (*v, k.clone()))
+                .collect();
+            entries.sort_by_key(|(v, _)| *v);
+            let remove_count = entries.len() - MAX_DISMISSED;
+            for (_, k) in entries.into_iter().take(remove_count) {
+                self.handled_manual_unread.remove(&k);
+            }
+        }
+
+        ManualUnreadSyncResult {
+            changed,
+            silent_keys,
+        }
+    }
+
+    pub fn sync_read_from_annotations<F>(&mut self, lookup: F) -> bool
     where
-        F: Fn(&str) -> Option<i64>,
+        F: Fn(&str) -> Option<(Option<i64>, bool)>,
     {
         let mut changed = false;
         for item in &mut self.items {
@@ -382,7 +584,13 @@ impl HistoryStore {
             let Some(conv_id) = item.conversation_id.as_deref() else {
                 continue;
             };
-            let Some(view_secs) = lookup_view_secs(conv_id) else {
+            let Some((view_secs_opt, marked_as_unread)) = lookup(conv_id) else {
+                continue;
+            };
+            if marked_as_unread {
+                continue;
+            }
+            let Some(view_secs) = view_secs_opt else {
                 continue;
             };
             let should_mark_read = if item.manual_unread_floor > 0 {
@@ -397,6 +605,14 @@ impl HistoryStore {
             }
         }
         changed
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_read_from_view_times<F>(&mut self, lookup_view_secs: F) -> bool
+    where
+        F: Fn(&str) -> Option<i64>,
+    {
+        self.sync_read_from_annotations(|id| lookup_view_secs(id).map(|v| (Some(v), false)))
     }
 
     fn push_dismissed(&mut self, key: String) {
@@ -621,6 +837,10 @@ pub fn filetime_to_unix_secs(ft: i64) -> i64 {
     } else {
         (ft - FILETIME_UNIX_EPOCH) / 10_000_000
     }
+}
+
+pub fn unix_secs_to_filetime(secs: i64) -> i64 {
+    FILETIME_UNIX_EPOCH.saturating_add(secs.max(0).saturating_mul(10_000_000))
 }
 
 pub fn classify_notification(
@@ -1215,6 +1435,7 @@ mod tests {
                 manual_unread_floor: 0,
             }],
             dismissed_keys: Vec::new(),
+            handled_manual_unread: HashMap::new(),
         };
 
         assert!(store.upgrade_legacy_items());
@@ -1229,5 +1450,178 @@ mod tests {
             Some("Peak弹窗关闭与已读状态".into()),
         ));
         assert_eq!(store.items[0].title, "待回答 · Peak弹窗关闭与已读状态");
+    }
+
+    #[test]
+    fn clear_read_removes_only_read_items_and_preserves_unread() {
+        let mut store = HistoryStore::default();
+        let unread_item = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cargo test".into()],
+            1,
+            "cr-unread",
+            FILETIME_UNIX_EPOCH + 100 * 10_000_000,
+        );
+        let read_item = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: Done".into()],
+            2,
+            "cr-read",
+            FILETIME_UNIX_EPOCH + 200 * 10_000_000,
+        );
+        let toggled_unread = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: Reopened".into()],
+            3,
+            "cr-reopened",
+            FILETIME_UNIX_EPOCH + 300 * 10_000_000,
+        );
+
+        assert!(store.merge_fetched(vec![
+            unread_item.clone(),
+            read_item.clone(),
+            toggled_unread.clone(),
+        ]));
+        assert!(store.mark_read_single(&read_item.key));
+        assert!(store.mark_read_single(&toggled_unread.key));
+        assert_eq!(
+            store.toggle_read_with_view_floor(&toggled_unread.key, Some(350)),
+            Some(false)
+        );
+
+        assert_eq!(store.clear_read(), 1);
+        assert_eq!(store.items.len(), 2);
+        assert!(store.items.iter().all(|i| !i.read));
+        assert!(store.items.iter().any(|i| i.key == unread_item.key));
+        assert!(store.items.iter().any(|i| i.key == toggled_unread.key));
+        assert_eq!(store.dismissed_keys, vec![read_item.key.clone()]);
+
+        // Re-merging all three must not bring back the cleared read item.
+        assert!(!store.merge_fetched(vec![unread_item, read_item, toggled_unread]));
+        assert_eq!(store.items.len(), 2);
+
+        // Second clear_read returns 0 and leaves both unread items intact.
+        assert_eq!(store.clear_read(), 0);
+        assert_eq!(store.items.len(), 2);
+    }
+
+    #[test]
+    fn manual_unread_plan_b_reuses_non_caution_and_creates_old_item() {
+        let mut store = HistoryStore::default();
+        let mut appr = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cargo test".into()],
+            1,
+            "appr-1",
+            unix_secs_to_filetime(200),
+        );
+        appr.conversation_id = Some("cid-reuse".into());
+        appr.read = true;
+        let mut fin = classify_notification(
+            "electron.app.Antigravity",
+            vec!["Antigravity".into(), "Agent finished: Reused Title".into()],
+            2,
+            "fin-1",
+            unix_secs_to_filetime(150),
+        );
+        fin.conversation_id = Some("cid-reuse".into());
+        fin.read = true;
+        assert!(store.merge_fetched(vec![appr.clone(), fin.clone()]));
+
+        // Previously dismissed manual_unread key for an old conversation must still re-add when marked unread again.
+        store
+            .dismissed_keys
+            .push("antigravity.manual_unread:cid-old".into());
+
+        let active = vec![
+            ManualUnreadInput {
+                conv_id: "cid-reuse".into(),
+                title: "Reused Title".into(),
+                mtime_secs: 500,
+                mtime_filetime: unix_secs_to_filetime(500),
+                last_user_view_secs: Some(500),
+                is_fresh_transition: true,
+            },
+            ManualUnreadInput {
+                conv_id: "cid-old".into(),
+                title: "Ancient Conversation".into(),
+                mtime_secs: 501,
+                mtime_filetime: unix_secs_to_filetime(501),
+                last_user_view_secs: Some(400),
+                is_fresh_transition: true,
+            },
+        ];
+        let active_ids: HashSet<String> = ["cid-reuse".into(), "cid-old".into()].into();
+        let res = store.sync_manual_unread(&active, &active_ids, true, 501);
+        assert!(res.changed);
+        assert_eq!(res.silent_keys.len(), 2);
+        assert!(res.silent_keys.contains(&fin.key));
+        assert!(res
+            .silent_keys
+            .contains(&"antigravity.manual_unread:cid-old".to_string()));
+
+        // Ancient conversation is now at index 0, reused Finished card at index 1, Approval remains read.
+        assert_eq!(store.items[0].key, "antigravity.manual_unread:cid-old");
+        assert_eq!(store.items[0].kind, NotifKind::ManualUnread);
+        assert!(!store.items[0].read);
+        assert_eq!(store.items[0].badge, "标为未读");
+
+        assert_eq!(store.items[1].key, fin.key);
+        assert!(!store.items[1].read);
+        assert_eq!(store.items[1].manual_unread_floor, 500);
+        assert!(store.items.iter().find(|i| i.key == appr.key).unwrap().read);
+
+        // User marks read in PATS while Antigravity stays marked_as_unread:true (same mtime_filetime).
+        assert!(store.mark_read_single(&fin.key));
+        assert!(store.dismiss("antigravity.manual_unread:cid-old"));
+
+        // Neither runtime (unchanged file -> is_fresh_transition=false) nor startup sync should resurrect them with same mtime_filetime.
+        let active_unchanged: Vec<ManualUnreadInput> = active
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.is_fresh_transition = false;
+                s
+            })
+            .collect();
+        let r_runtime = store.sync_manual_unread(&active_unchanged, &active_ids, false, 600);
+        assert!(!r_runtime.changed);
+        assert!(r_runtime.silent_keys.is_empty());
+        let r_startup = store.sync_manual_unread(&active_unchanged, &active_ids, true, 600);
+        assert!(!r_startup.changed);
+        assert!(r_startup.silent_keys.is_empty());
+        assert!(store.items.iter().find(|i| i.key == fin.key).unwrap().read);
+
+        // sync_read_from_annotations refuses to auto-mark read while marked_as_unread is true.
+        assert!(!store.sync_read_from_annotations(|_| Some((Some(9999), true))));
+
+        // Mark cid-reuse unread with a fresh transition (e.g. after viewing & re-marking unread)
+        let active_re = vec![ManualUnreadInput {
+            conv_id: "cid-reuse".into(),
+            title: "Reused Title".into(),
+            mtime_secs: 700,
+            mtime_filetime: unix_secs_to_filetime(700),
+            last_user_view_secs: Some(650),
+            is_fresh_transition: true,
+        }];
+        let active_ids_re: HashSet<String> = ["cid-reuse".into()].into();
+        let r_re = store.sync_manual_unread(&active_re, &active_ids_re, false, 700);
+        assert!(r_re.changed);
+        assert_eq!(r_re.silent_keys, vec![fin.key.clone()]);
+        assert!(!store.items.iter().find(|i| i.key == fin.key).unwrap().read);
+
+        // Antigravity clears marked_as_unread -> PATS automatically marks read even if view time unchanged.
+        let r_clear = store.sync_manual_unread(&[], &HashSet::new(), false, 800);
+        assert!(r_clear.changed);
+        assert!(store.items.iter().find(|i| i.key == fin.key).unwrap().read);
+        assert!(store.handled_manual_unread.is_empty());
+    }
+
+    #[test]
+    fn legacy_history_without_handled_manual_unread_deserializes() {
+        let legacy = r#"{"items":[],"dismissed_keys":["k1"]}"#;
+        let parsed: HistoryStore = serde_json::from_str(legacy).expect("parse legacy history");
+        assert!(parsed.handled_manual_unread.is_empty());
+        assert_eq!(parsed.dismissed_keys, vec!["k1"]);
     }
 }

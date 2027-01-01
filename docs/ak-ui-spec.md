@@ -549,36 +549,27 @@
 
 ---
 
-## 8. 本项目（Win32 + Direct2D + DirectWrite）落地映射与现状差距
+## 8. 本项目（Win32 + Direct2D + DirectWrite）落地实现与映射
 
-### 8.1 已对标落地的视觉元素（对照 `src/ui.rs`）
+### 8.1 已落地的视觉与动效实现（`src/ui.rs`、`src/anim.rs`、`src/drag.rs`）
 
-- 无边框硬角窗体：`WS_POPUP | WS_CLIPCHILDREN` + `DWMWCP_DONOTROUND` + `DWMWA_BORDER_COLOR = NONE`，无系统非客户区白边。
-- 浅色纸面主调：画布 `#E9EBE7` + `24px` 细技术网格（`#171A1D @ 3.2%`），Band 1 顶栏 `#F3F4EF`（待审批收起态 `#FFFBEB`），分隔线 `#C5CAC5`。
-- 顶栏结构：左侧 `4px` 语义色条（仅限 Band 1）+ `6×6` 状态点 + `PRTS // NOTIF` 等宽标签；右侧 `#242A31` 斜切计数舱 + `24×24` `/` 方向黄黑斜纹角标 + 固定折叠/展开切角按钮。
-- 工具栏与底栏：Band 2 `#E4E7E1` 嵌入式工具条（`自动跳转`、`顶`、`清空` 切角按钮）；底栏 `#E1E4DF` + `14px` 间隔刻度尺 + `WPN // LIVE` / `SYNC OK` + `2.5 DIP` 底部语义边线。
-- 通知卡片：45° 右上切角（`12 DIP`）+ `0.5 DIP` 内缩描边保证 96 DPI 锐利 + `5px` 语义左色条 + 三段式顶行 + `LOG` 微刻度尺底栏 + 无框 `[ ✓ 已读 ]` / `[ ↺ 未读 ]` 操作位。
-- 收起态三态语义条：`CAUTION`（待审批）、`UNREAD`（新完成）、`STANDBY`（待机全部已读）。
+- **无边框硬角分层渲染**：`WS_POPUP | WS_CLIPCHILDREN` + `WS_EX_LAYERED` + `UpdateLayeredWindow` + `ID2D1DCRenderTarget`（预乘 Alpha、`LAYERED_MARGIN_DIP = 48.0`）+ `DWMWCP_DONOTROUND` / `DWMWA_BORDER_COLOR = NONE`，无系统非客户区白边与尺寸切换闪烁。
+- **浅色纸面主调与四向贴边状态机**：画布 `#E9EBE7` + 细技术网格底、Band 1 顶栏 `#F3F4EF`、`#242A31` 斜切计数舱、黄黑斜纹角标、45° 切角卡片/按钮、左侧语义色条、底部刻度尺与语义底边线；支持 `Silent / Standby / Peek / Expanded` 四态与右/左/上/下四向停靠，三态 `ShellTone`（`Caution / Unread / Standby`）联动动态托盘与窗口图标。
+- **按需帧循环与减弱动效**：`TIMER_ANIM` 仅在存在未收敛动画或激活脉冲时运行，收敛后立即 `KillTimer` 保持静止零占用；通过 `SPI_GETCLIENTAREAANIMATION` + `WM_SETTINGCHANGE` 实时响应系统减弱动效开关（`reduced_motion`）。
+- **核心动效与交互反馈**：复用 `src/anim.rs` 三次贝塞尔曲线（`EASE_OP`、`EASE_STANDARD`、`EASE_EMPH`、`EASE_SHUTTER_OPEN`、`EASE_SHUTTER_CLOSE`、`EASE_OUT`），已落地 `ShutterSweep` 展开/收起快门扫光、悬停过渡插值（`hover_t` 等）、`105°` 高光扫光与四角 L 型准星括号、`OutlinePulseProfile`（`Standby` / `Peek` 外框脉冲）以及 `scroll_target_y` 阻尼平滑滚动。
+- **两段式拖曳吸附（`src/drag.rs`）**：`Pending / Rail / Detached` 状态机、60fps 物理动效、双独立透明分层叠加小窗（`carrier_hwnd` + `edge_hwnd`）、三种可选拖曳样式（`MORPH-HULL` / `GYRO-PLATEN` / `VECTOR-BEACON`）及多屏接缝防误触徽章。
 
-### 8.2 当前主要差距（后续优化优先级参考）
+### 8.2 Win32 + Direct2D 渲染规范与落地映射
 
-1. **缺乏动效驱动**：当前 `src/ui.rs` 仅在事件触发时瞬时 `InvalidateRect` 重绘，无任何帧插值循环（无新通知入场滑入、无展开/收起过渡、无悬停/按压插值、无已读态渐变）。
-2. **交互态反馈偏单一**：目前 Hover 主要仅改变背景色/边框色，缺少按下态（`WM_LBUTTONDOWN` → `press_t` 回弹）以及“至少两项属性联动”（如位移 + 填色 / 底线展开 / 准星括号 / 扫光）。
-3. **滚轮无平滑惯性**：`WM_MOUSEWHEEL` 直接跳转 `scroll_y`，缺乏目标值阻尼插值。
-4. **语义与装饰微动效缺失**：待审批（`CAUTION`）状态灯与顶栏信号条缺少克制的呼吸脉冲；按钮与卡片缺少 `105°` 扫光或四角准星括号反馈；展开/收起无信号条擦入或列表错峰入场。
-
-### 8.3 Win32 + Direct2D 动效与效果落地映射
-
-| AK/UI 概念 | Win32 / Direct2D 推荐实现方式 |
+| AK/UI 概念 | Win32 / Direct2D 落地方式 |
 | --- | --- |
-| **按需帧循环（静止零占用）** | 仅当存在未收敛动画状态或需要呼吸脉冲时启动 ~16ms `WM_TIMER`（`TIMER_ANIM`）；所有 `t` 到达目标值后立即 `KillTimer`，保持常驻低 CPU 占用 |
-| **减弱动效适配** | 查询 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, ...)`，关闭时直接将所有状态跳变至目标值并停用循环脉冲 |
-| **贝塞尔曲线求值** | 在 Rust 中实现轻量三次贝塞尔采样（牛顿法或查表法），复用本文档 6.2 节的 `(0.2, 0, 0, 1)`、`(0.2, 0.8, 0.2, 1)`、`(0.22, 1, 0.36, 1)`、`(0.16, 1, 0.3, 1)` |
-| **单张卡片动画状态** | 为每条通知维护：`enter_t`（入场滑入 `translate(32 -> 0)` + `opacity`）、`y_anim`（列表重排平滑插值）、`hover_t`、`press_t`、`read_t`（未读↔已读色值与对比度平滑过渡） |
-| **105° 倾斜高光扫光** | 使用 `ID2D1LinearGradientBrush` 配合 `PushLayer` / 切角几何裁剪，按 `sweep_t` 平移渐变起点与终点，耗时 `0.42s` |
-| **四角准星括号** | 在 Hover 时于卡片或按钮 `inset 4–6 DIP` 处用 `FillRectangle` 画 8 条 `1–1.5 DIP` 短线段，联动 `hover_t` 同步缩放边距与透明度 |
-| **底线 / 信号条 `scaleX` 展开** | 计算 `rect.l` 到 `rect.l + width * ease(t)` 直接绘制矩形，成本极低且锐利 |
-| **硬边阴影** | 使用偏移矩形 `FillRectangle`（0 模糊），避免昂贵的 Direct2D 高斯模糊特效 |
-| **物理像素锐利对齐** | 沿用 `px1 = 96.0 / eff_dpi.max(96.0)`；`1px` 细线与 `0.5 DIP` 内缩描边对齐物理像素，防止 96 DPI 副屏发虚 |
-| **收起/展开防闪烁** | 避免高频逐帧 `SetWindowPos` 引发 DWM 背景闪烁；可优先用 Band 2 / 列表内容淡出滑移 + 信号条动画配合干脆的窗口尺寸切换，或仅在单屏测试无闪烁后再启用逐帧高度插值 |
-| **文字排印** | 标题可按需检测本机是否安装 `Noto Serif SC` / `Noto Sans SC`，未安装时稳妥回退 `Microsoft YaHei UI`；计数舱/时间戳/代号保持 `Consolas` 等宽 |
+| **按需帧循环（静止零占用）** | 仅当存在未收敛动画状态或需要外框脉冲时启动 ~16ms `WM_TIMER`（`TIMER_ANIM`）；所有状态收敛后立即 `KillTimer`，保持常驻低 CPU 占用 |
+| **减弱动效适配** | 查询 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, ...)` 并监听 `WM_SETTINGCHANGE`，关闭时直接跳变至目标值并停用循环脉冲 |
+| **贝塞尔曲线求值** | 统一在 `src/anim.rs` 维护三次贝塞尔采样（牛顿法 + 二分回退），复用 6.2 节的 `EASE_OP`、`EASE_STANDARD`、`EASE_EMPH`、`EASE_SHUTTER_OPEN`、`EASE_SHUTTER_CLOSE`、`EASE_OUT` |
+| **分层窗口与防闪烁** | 统一使用 `WS_EX_LAYERED` + `UpdateLayeredWindow` + `ID2D1DCRenderTarget`（预乘 Alpha、`LAYERED_MARGIN_DIP` 外扩留白），避免切角/阴影/脉冲裁切及高频 `SetWindowPos` 引发的 DWM 背景闪烁 |
+| **105° 倾斜高光扫光** | 使用 `ID2D1LinearGradientBrush` 配合 `PushLayer` / 切角几何裁剪，按进度平移渐变起终点 |
+| **四角准星括号** | 在 Hover 时于卡片或按钮内缩边距处绘制 8 条 L 型短线段，联动 `hover_t` 同步缩放边距与透明度 |
+| **底线 / 信号条 `scaleX` 展开** | 按 `rect.l + width * ease(t)` 直接绘制矩形，成本极低且锐利 |
+| **硬边阴影** | 使用偏移矩形/切角路径填充（0 模糊），避免昂贵的 Direct2D 高斯模糊特效 |
+| **物理像素锐利对齐** | 启用 Per-Monitor Aware V2；通过 `border_dip` 与 `eff_dpi` 对齐 `1px` 细线与内缩描边，防止 96 DPI 屏幕发虚 |
+| **文字排印** | 正文与控件使用 `Microsoft YaHei UI`（回退稳定），计数舱 / 时间戳 / 代号保持 `Consolas` 等宽 |

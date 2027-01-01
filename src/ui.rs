@@ -12,8 +12,8 @@ use crate::model::{
 };
 use crate::win_util::{
     compute_docked_shell_rect, compute_effective_dpi_for_monitor, compute_layered_window_rect,
-    copy_to_clipboard, create_tray_icon, jump_to_antigravity_conversation, resolve_dock_monitor,
-    system_animations_enabled, FxSide, MonitorInfoData,
+    copy_to_clipboard, create_tray_icon_for_tone, jump_to_antigravity_conversation, load_app_icon,
+    resolve_dock_monitor, system_animations_enabled, FxSide, MonitorInfoData,
 };
 use crate::wpn::{SharedState, WM_APP_NOTIFS_UPDATED};
 use chrono::Utc;
@@ -70,21 +70,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
-    PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow,
-    GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
-    MA_ACTIVATE, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer,
+    LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
+    UpdateLayeredWindow, GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
+    IDC_SIZEALL, MA_ACTIVATE, MA_NOACTIVATE, MF_BYCOMMAND, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WINDOW_CLASS_NAME: PCWSTR = w!("AgyNotifBarWindow");
@@ -98,19 +100,7 @@ const TIMER_ANIM: usize = 4;
 
 const TRAY_ID: u32 = 1;
 const CMD_TOGGLE_VISIBLE: usize = 1001;
-const CMD_DOCK_RIGHT: usize = 1002;
-const CMD_DOCK_LEFT: usize = 1003;
-const CMD_DOCK_TOP: usize = 1004;
-const CMD_DOCK_BOTTOM: usize = 1005;
 const CMD_TOGGLE_TOPMOST: usize = 1006;
-const CMD_TOGGLE_AUTO_JUMP: usize = 1007;
-const CMD_TOGGLE_PEEK_AUTOHIDE: usize = 1008;
-const CMD_DWELL_320: usize = 1009;
-const CMD_DWELL_500: usize = 1010;
-const CMD_DWELL_0: usize = 1011;
-const CMD_MARK_ALL_READ: usize = 1012;
-const CMD_REFRESH_NOW: usize = 1013;
-const CMD_CLEAR_ALL: usize = 1014;
 const CMD_QUIT: usize = 1015;
 const CMD_DRAG_STYLE_MORPH: usize = 1016;
 const CMD_DRAG_STYLE_PLATEN: usize = 1017;
@@ -171,7 +161,7 @@ enum ToolbarBtn {
     AutoJump,
     PeekAutoHide,
     MarkAllRead,
-    ClearAll,
+    ClearRead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,7 +321,7 @@ enum PendingActionKind {
     StartClearCardSlide {
         key: String,
     },
-    FinalizeClearAll,
+    FinalizeClearRead,
     PostDropRetractToSilent,
 }
 
@@ -340,6 +330,15 @@ enum PeekDisappearMode {
     Read,
     Close,
     Timeout,
+    SyncedRead,
+}
+
+fn peek_disappear_ribbon(mode: PeekDisappearMode) -> Option<(&'static str, u32, f32)> {
+    match mode {
+        PeekDisappearMode::Close | PeekDisappearMode::Timeout => None,
+        PeekDisappearMode::Read => Some(("✓ READ // 已标为已读", COL_BLUE_BRIGHT, 180.0)),
+        PeekDisappearMode::SyncedRead => Some(("✓ READ // 已同步已读", COL_BLUE_BRIGHT, 140.0)),
+    }
 }
 
 fn apply_peek_disappear_to_history(
@@ -349,7 +348,19 @@ fn apply_peek_disappear_to_history(
 ) -> bool {
     match mode {
         PeekDisappearMode::Read => history.mark_read_single(key),
-        PeekDisappearMode::Close | PeekDisappearMode::Timeout => false,
+        PeekDisappearMode::Close | PeekDisappearMode::Timeout | PeekDisappearMode::SyncedRead => {
+            false
+        }
+    }
+}
+
+fn should_auto_hide_synced_peek(items: &[NotifItem], peek_item_key: Option<&str>) -> bool {
+    let Some(pk) = peek_item_key else {
+        return false;
+    };
+    match items.iter().find(|i| i.key == pk) {
+        Some(item) => item.read,
+        None => true,
     }
 }
 
@@ -480,9 +491,12 @@ struct AppState {
     shared: Arc<Mutex<SharedState>>,
     cached_items: Vec<NotifItem>,
     card_layout_cache: HashMap<String, CachedCardLayout>,
-    force_refresh: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
-    tray_icon: Option<HICON>,
+    tray_icon_caution: Option<HICON>,
+    tray_icon_unread: Option<HICON>,
+    tray_icon_standby: Option<HICON>,
+    tray_tone: ShellTone,
+    app_icon: Option<HICON>,
 
     d2d_factory: ID2D1Factory,
     dwrite_factory: IDWriteFactory,
@@ -1851,9 +1865,11 @@ impl AppState {
         hwnd: HWND,
         config: AppConfig,
         shared: Arc<Mutex<SharedState>>,
-        force_refresh: Arc<AtomicBool>,
         stop_flag: Arc<AtomicBool>,
-        tray_icon: Option<HICON>,
+        tray_icon_caution: Option<HICON>,
+        tray_icon_unread: Option<HICON>,
+        tray_icon_standby: Option<HICON>,
+        app_icon: Option<HICON>,
     ) -> Self {
         let d2d_factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
@@ -2281,9 +2297,12 @@ impl AppState {
             shared,
             cached_items: items.clone(),
             card_layout_cache: HashMap::new(),
-            force_refresh,
             stop_flag,
-            tray_icon,
+            tray_icon_caution,
+            tray_icon_unread,
+            tray_icon_standby,
+            tray_tone: tray_tone_for_items(&items),
+            app_icon,
             d2d_factory,
             dwrite_factory,
             dc_rt,
@@ -2421,6 +2440,30 @@ impl AppState {
         self.card_layout_cache
             .retain(|k, _| alive.contains(k.as_str()));
         self.cached_items = items;
+    }
+
+    fn reload_items_cache_and_take_silent_keys(&mut self) -> HashSet<String> {
+        let (items, silent_keys): (Vec<NotifItem>, HashSet<String>) = self
+            .shared
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                let items = guard
+                    .history
+                    .items
+                    .iter()
+                    .filter(|i| i.is_antigravity())
+                    .cloned()
+                    .collect();
+                let silent = std::mem::take(&mut guard.silent_keys);
+                (items, silent)
+            })
+            .unwrap_or_default();
+        let alive: HashSet<&str> = items.iter().map(|i| i.key.as_str()).collect();
+        self.card_layout_cache
+            .retain(|k, _| alive.contains(k.as_str()));
+        self.cached_items = items;
+        silent_keys
     }
 
     fn visible_items(&self) -> Vec<NotifItem> {
@@ -3057,14 +3100,16 @@ impl AppState {
         let Some(key) = self.peek_item_key.clone() else {
             return;
         };
-        self.busy_lock = true;
+        self.peek_dblclick_guard = None;
+        self.peek_dblclick_armed_down = None;
         self.reset_outline_pulse();
         self.peek_hover_hold = true;
-        let (text, rgb, delay) = match mode {
-            PeekDisappearMode::Read => ("✓ READ // 已标为已读", COL_BLUE_BRIGHT, 180.0),
-            PeekDisappearMode::Close => ("× CLOSE // 已收回贴边", 0xCFD6DC, 150.0),
-            PeekDisappearMode::Timeout => ("TIMEOUT // 自动收回", 0xCFD6DC, 150.0),
+        let Some((text, rgb, delay)) = peek_disappear_ribbon(mode) else {
+            self.peek_ribbon = None;
+            self.collapse_to_rest();
+            return;
         };
+        self.busy_lock = true;
         self.peek_ribbon = Some(RibbonState {
             text: text.to_string(),
             text_rgb: rgb,
@@ -3155,42 +3200,49 @@ impl AppState {
         self.render_and_present();
     }
 
-    fn clear_all_in_expanded_with_fx(&mut self) {
+    fn clear_read_with_fx(&mut self) {
         if self.busy_lock {
             return;
         }
         let items = self.visible_items();
-        if items.is_empty() {
+        let read_keys: Vec<String> = items
+            .iter()
+            .filter(|i| i.read)
+            .map(|i| i.key.clone())
+            .collect();
+        if read_keys.is_empty() {
+            if !items.is_empty() && self.view == ViewState::Expanded {
+                self.show_toast("没有可清空的已读通知");
+            }
             return;
         }
-        let prev_unread = items.iter().filter(|i| !i.read).count();
-        if self.reduced_motion {
+        if self.reduced_motion || self.view != ViewState::Expanded {
             if let Ok(mut guard) = self.shared.lock() {
-                if guard.history.clear_visible() {
+                if guard.history.clear_read() > 0 {
                     save_history(&guard.history);
                 }
             }
             self.reload_items_cache();
-            self.scroll_y = 0.0;
-            self.scroll_target_y = 0.0;
-            self.trigger_header_count_tick(prev_unread, 0);
+            let surviving = self.cached_items.clone();
+            self.sync_card_anims(&surviving);
+            if self.cached_items.is_empty() {
+                self.scroll_y = 0.0;
+                self.scroll_target_y = 0.0;
+            }
             self.sync_known_visible_keys();
+            self.sync_anim_timer();
             self.render_and_present();
             return;
         }
         self.busy_lock = true;
-        for (idx, item) in items.iter().enumerate() {
+        for (idx, key) in read_keys.iter().enumerate() {
             self.schedule_action(
-                (idx as f32) * 35.0,
-                PendingActionKind::StartClearCardSlide {
-                    key: item.key.clone(),
-                },
+                (idx.min(8) as f32) * 35.0,
+                PendingActionKind::StartClearCardSlide { key: key.clone() },
             );
         }
-        self.schedule_action(
-            (items.len() as f32) * 35.0 + 165.0,
-            PendingActionKind::FinalizeClearAll,
-        );
+        let max_delay = (read_keys.len().saturating_sub(1).min(8) as f32) * 35.0 + 165.0;
+        self.schedule_action(max_delay, PendingActionKind::FinalizeClearRead);
         self.sync_anim_timer();
     }
 
@@ -3305,21 +3357,6 @@ impl AppState {
             self.config.auto_jump_conversation,
             self.config.jump_search_timeout_ms,
         );
-    }
-
-    fn set_dock_edge(&mut self, edge: DockEdge) {
-        if self.config.dock_edge == edge {
-            return;
-        }
-        self.peek_temp_offset_dip = None;
-        self.peek_offset_anim = None;
-        self.peek_dblclick_guard = None;
-        self.peek_dblclick_armed_down = None;
-        self.config.dock_edge = edge;
-        self.config.dock_offset_dip = None;
-        save_config(&self.config);
-        self.refresh_monitor();
-        self.transition_to(self.view, true, false, None);
     }
 
     fn refresh_monitor(&mut self) {
@@ -4138,7 +4175,9 @@ impl AppState {
                         }
                         self.reload_items_cache();
                     }
-                    PeekDisappearMode::Close | PeekDisappearMode::Timeout => {}
+                    PeekDisappearMode::Close
+                    | PeekDisappearMode::Timeout
+                    | PeekDisappearMode::SyncedRead => {}
                 }
                 self.peek_ribbon = None;
                 self.busy_lock = false;
@@ -4196,20 +4235,23 @@ impl AppState {
                     a.dismiss_phase = DismissPhase::SlideOut(now);
                 }
             }
-            PendingActionKind::FinalizeClearAll => {
-                let prev_unread = self.cached_items.iter().filter(|i| !i.read).count();
+            PendingActionKind::FinalizeClearRead => {
                 if let Ok(mut guard) = self.shared.lock() {
-                    if guard.history.clear_visible() {
+                    if guard.history.clear_read() > 0 {
                         save_history(&guard.history);
                     }
                 }
                 self.reload_items_cache();
-                self.card_anims.clear();
-                self.scroll_y = 0.0;
-                self.scroll_target_y = 0.0;
+                let alive: HashSet<&str> = self.cached_items.iter().map(|i| i.key.as_str()).collect();
+                self.card_anims.retain(|k, _| alive.contains(k.as_str()));
+                if self.cached_items.is_empty() {
+                    self.scroll_y = 0.0;
+                    self.scroll_target_y = 0.0;
+                }
                 self.busy_lock = false;
-                self.trigger_header_count_tick(prev_unread, 0);
                 self.sync_known_visible_keys();
+                self.sync_anim_timer();
+                self.render_and_present();
             }
             PendingActionKind::PostDropRetractToSilent => {
                 if !self.drag.is_active()
@@ -4227,6 +4269,7 @@ impl AppState {
     fn render_and_present(&mut self) {
         let now = Instant::now();
         let items = self.visible_items();
+        self.sync_tray_icon(&items);
         self.sync_card_anims(&items);
         let scale = (self.eff_dpi / 96.0).max(1.0);
 
@@ -5123,6 +5166,7 @@ impl AppState {
                 NotifKind::Approval => "CAUTION // 待审批",
                 NotifKind::Question => "CAUTION // 待回答",
                 NotifKind::Finished => "RI // 已完成",
+                NotifKind::ManualUnread => "RI // 标为未读",
                 NotifKind::Other => "RI // 通知",
             };
             let rel = format_relative_time(item.arrival_unix_secs, Utc::now().timestamp());
@@ -6173,10 +6217,12 @@ impl AppState {
                             (true, NotifKind::Approval) => "READ // 待审批",
                             (true, NotifKind::Question) => "READ // 待回答",
                             (true, NotifKind::Finished) => "READ // 已完成",
+                            (true, NotifKind::ManualUnread) => "READ // 标为未读",
                             (true, NotifKind::Other) => "READ // 通知",
                             (false, NotifKind::Approval) => "CAUTION // 待审批",
                             (false, NotifKind::Question) => "CAUTION // 待回答",
                             (false, NotifKind::Finished) => "RI // 已完成",
+                            (false, NotifKind::ManualUnread) => "RI // 标为未读",
                             (false, NotifKind::Other) => "RI // 通知",
                         };
                         let rel = format_relative_time(item.arrival_unix_secs, now_secs);
@@ -6506,12 +6552,12 @@ impl AppState {
                 (ToolbarBtn::AutoJump, "自动跳转", 56.0, self.config.auto_jump_conversation),
                 (ToolbarBtn::PeekAutoHide, "自动隐藏", 56.0, self.config.peek_auto_hide),
                 (ToolbarBtn::MarkAllRead, "全部已读", 56.0, false),
-                (ToolbarBtn::ClearAll, "清空", 38.0, false),
+                (ToolbarBtn::ClearRead, "清空已读", 56.0, false),
             ];
             let mut bx = toolbar_r.l + 8.0;
             self.toolbar_hits.clear();
             for (i, (btn, label, bw, is_on)) in specs.iter().enumerate() {
-                let x = if *btn == ToolbarBtn::ClearAll {
+                let x = if *btn == ToolbarBtn::ClearRead {
                     toolbar_r.r - 8.0 - *bw
                 } else {
                     bx
@@ -6742,8 +6788,8 @@ impl AppState {
                 self.sync_anim_timer();
                 self.render_and_present();
             }
-            ToolbarBtn::ClearAll => {
-                self.clear_all_in_expanded_with_fx();
+            ToolbarBtn::ClearRead => {
+                self.clear_read_with_fx();
             }
         }
     }
@@ -6761,87 +6807,40 @@ impl AppState {
                 self.menu_open = false;
                 return;
             };
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_VISIBLE, w!("展开 / 收起面板"));
+            let toggle_label = if self.view == ViewState::Expanded {
+                w!("收起面板")
+            } else {
+                w!("展开面板")
+            };
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_VISIBLE, toggle_label);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
-            let add_dock = |id: usize, label: PCWSTR, edge: DockEdge| {
-                let flags = MF_STRING
-                    | if self.config.dock_edge == edge {
-                        MF_CHECKED
-                    } else {
-                        MF_UNCHECKED
-                    };
-                let _ = AppendMenuW(hmenu, flags, id, label);
-            };
-            add_dock(CMD_DOCK_RIGHT, w!("停靠：→ 贴右"), DockEdge::Right);
-            add_dock(CMD_DOCK_LEFT, w!("停靠：← 贴左"), DockEdge::Left);
-            add_dock(CMD_DOCK_TOP, w!("停靠：↑ 贴上"), DockEdge::Top);
-            add_dock(CMD_DOCK_BOTTOM, w!("停靠：↓ 贴下"), DockEdge::Bottom);
             if let Ok(hdrag_menu) = CreatePopupMenu() {
-                let add_style = |id: usize, label: PCWSTR, style: DragStyle| {
-                    let flags = MF_STRING
-                        | if self.config.drag_style == style {
-                            MF_CHECKED
-                        } else {
-                            MF_UNCHECKED
-                        };
-                    let _ = AppendMenuW(hdrag_menu, flags, id, label);
+                let _ = AppendMenuW(hdrag_menu, MF_STRING, CMD_DRAG_STYLE_MORPH, w!("真态换向舱 (A)"));
+                let _ = AppendMenuW(hdrag_menu, MF_STRING, CMD_DRAG_STYLE_PLATEN, w!("八角环轨靴 (B)"));
+                let _ = AppendMenuW(hdrag_menu, MF_STRING, CMD_DRAG_STYLE_BEACON, w!("矢量实景舱 (C)"));
+                let selected_id = match self.config.drag_style {
+                    DragStyle::Morph => CMD_DRAG_STYLE_MORPH,
+                    DragStyle::Platen => CMD_DRAG_STYLE_PLATEN,
+                    DragStyle::Beacon => CMD_DRAG_STYLE_BEACON,
                 };
-                add_style(CMD_DRAG_STYLE_MORPH, w!("真态换向舱 (A)"), DragStyle::Morph);
-                add_style(CMD_DRAG_STYLE_PLATEN, w!("八角环轨靴 (B)"), DragStyle::Platen);
-                add_style(CMD_DRAG_STYLE_BEACON, w!("矢量实景舱 (C)"), DragStyle::Beacon);
+                let _ = CheckMenuRadioItem(
+                    hdrag_menu,
+                    CMD_DRAG_STYLE_MORPH as u32,
+                    CMD_DRAG_STYLE_BEACON as u32,
+                    selected_id as u32,
+                    MF_BYCOMMAND.0,
+                );
                 if AppendMenuW(hmenu, MF_POPUP, hdrag_menu.0 as usize, w!("拖曳动效")).is_err() {
                     let _ = DestroyMenu(hdrag_menu);
                 }
             }
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-
-            let add_dwell = |id: usize, label: PCWSTR, val: u32| {
-                let flags = MF_STRING
-                    | if self.config.top_dwell_ms == val {
-                        MF_CHECKED
-                    } else {
-                        MF_UNCHECKED
-                    };
-                let _ = AppendMenuW(hmenu, flags, id, label);
-            };
-            add_dwell(CMD_DWELL_320, w!("贴上防误触：320ms"), 320);
-            add_dwell(CMD_DWELL_500, w!("贴上防误触：500ms"), 500);
-            add_dwell(CMD_DWELL_0, w!("贴上防误触：0ms"), 0);
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-
             let _ = AppendMenuW(
                 hmenu,
                 MF_STRING | if self.config.topmost { MF_CHECKED } else { MF_UNCHECKED },
                 CMD_TOGGLE_TOPMOST,
                 w!("窗口置顶"),
             );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING
-                    | if self.config.auto_jump_conversation {
-                        MF_CHECKED
-                    } else {
-                        MF_UNCHECKED
-                    },
-                CMD_TOGGLE_AUTO_JUMP,
-                w!("点击自动跳转对话"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING
-                    | if self.config.peek_auto_hide {
-                        MF_CHECKED
-                    } else {
-                        MF_UNCHECKED
-                    },
-                CMD_TOGGLE_PEEK_AUTOHIDE,
-                w!("Peek 横幅自动隐藏"),
-            );
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MARK_ALL_READ, w!("全部标为已读"));
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_REFRESH_NOW, w!("立即刷新"));
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_CLEAR_ALL, w!("清空当前通知"));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_QUIT, w!("退出"));
 
@@ -6862,37 +6861,14 @@ impl AppState {
 
             match cmd.0 as usize {
                 CMD_TOGGLE_VISIBLE => self.toggle_from_tray(),
-                CMD_DOCK_RIGHT => self.set_dock_edge(DockEdge::Right),
-                CMD_DOCK_LEFT => self.set_dock_edge(DockEdge::Left),
-                CMD_DOCK_TOP => self.set_dock_edge(DockEdge::Top),
-                CMD_DOCK_BOTTOM => self.set_dock_edge(DockEdge::Bottom),
                 CMD_DRAG_STYLE_MORPH => self.set_drag_style(DragStyle::Morph),
                 CMD_DRAG_STYLE_PLATEN => self.set_drag_style(DragStyle::Platen),
                 CMD_DRAG_STYLE_BEACON => self.set_drag_style(DragStyle::Beacon),
-                CMD_DWELL_320 => {
-                    self.config.top_dwell_ms = 320;
-                    save_config(&self.config);
-                }
-                CMD_DWELL_500 => {
-                    self.config.top_dwell_ms = 500;
-                    save_config(&self.config);
-                }
-                CMD_DWELL_0 => {
-                    self.config.top_dwell_ms = 0;
-                    save_config(&self.config);
-                }
                 CMD_TOGGLE_TOPMOST => {
                     self.config.topmost = !self.config.topmost;
                     save_config(&self.config);
                     self.apply_topmost();
                 }
-                CMD_TOGGLE_AUTO_JUMP => self.handle_toolbar_click(ToolbarBtn::AutoJump),
-                CMD_TOGGLE_PEEK_AUTOHIDE => self.handle_toolbar_click(ToolbarBtn::PeekAutoHide),
-                CMD_MARK_ALL_READ => self.handle_toolbar_click(ToolbarBtn::MarkAllRead),
-                CMD_REFRESH_NOW => {
-                    self.force_refresh.store(true, Ordering::Release);
-                }
-                CMD_CLEAR_ALL => self.handle_toolbar_click(ToolbarBtn::ClearAll),
                 CMD_QUIT => {
                     let _ = DestroyWindow(self.hwnd);
                 }
@@ -6924,6 +6900,33 @@ impl AppState {
         self.render_and_present();
     }
 
+    fn tray_icon_for_tone(&self, tone: ShellTone) -> Option<HICON> {
+        match tone {
+            ShellTone::Caution => self.tray_icon_caution,
+            ShellTone::Unread => self.tray_icon_unread,
+            ShellTone::Standby => self.tray_icon_standby,
+        }
+    }
+
+    fn sync_tray_icon(&mut self, items: &[NotifItem]) {
+        let next_tone = tray_tone_for_items(items);
+        if next_tone == self.tray_tone {
+            return;
+        }
+        self.tray_tone = next_tone;
+        let nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: TRAY_ID,
+            uFlags: NIF_ICON,
+            hIcon: self.tray_icon_for_tone(next_tone).unwrap_or_default(),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
     fn add_tray_icon(&self) {
         let mut tip = [0u16; 128];
         let text = "PATS · 反重力通知";
@@ -6936,7 +6939,7 @@ impl AppState {
             uID: TRAY_ID,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY_ICON,
-            hIcon: self.tray_icon.unwrap_or_default(),
+            hIcon: self.tray_icon_for_tone(self.tray_tone).unwrap_or_default(),
             szTip: tip,
             ..Default::default()
         };
@@ -6955,6 +6958,16 @@ impl AppState {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
         }
+    }
+}
+
+fn tray_tone_for_items(items: &[NotifItem]) -> ShellTone {
+    if items.iter().any(|i| !i.read && i.kind.is_action_required()) {
+        ShellTone::Caution
+    } else if items.iter().any(|i| !i.read) {
+        ShellTone::Unread
+    } else {
+        ShellTone::Standby
     }
 }
 
@@ -7573,25 +7586,33 @@ unsafe fn wnd_proc_inner(
         WM_APP_NOTIFS_UPDATED => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
-                state.reload_items_cache();
+                let prev_unread = state.cached_items.iter().filter(|i| !i.read).count();
+                let silent_keys = state.reload_items_cache_and_take_silent_keys();
                 let items = state.visible_items();
-                let new_unread = items
+                let cur_unread = items.iter().filter(|i| !i.read).count();
+                let new_alert_unread = items
                     .iter()
-                    .find(|i| !i.read && !state.known_visible_keys.contains(&i.key))
+                    .find(|i| {
+                        !i.read
+                            && !state.known_visible_keys.contains(&i.key)
+                            && !silent_keys.contains(&i.key)
+                    })
                     .cloned();
+                let has_silent_unread = !silent_keys.is_empty()
+                    && items
+                        .iter()
+                        .any(|i| !i.read && silent_keys.contains(&i.key));
                 state.known_visible_keys = items.iter().map(|i| i.key.clone()).collect();
                 state.sync_card_anims(&items);
 
                 if state.drag.is_active() {
-                    if let Some(newest) = new_unread {
+                    if let Some(newest) = new_alert_unread {
                         state.peek_item_key = Some(newest.key.clone());
                     }
                     return LRESULT(0);
                 }
 
-                if let Some(newest) = new_unread {
-                    let prev_unread = items.iter().filter(|i| !i.read).count().saturating_sub(1);
-                    let cur_unread = items.iter().filter(|i| !i.read).count();
+                if let Some(newest) = new_alert_unread {
                     state.peek_item_key = Some(newest.key.clone());
                     if state.view == ViewState::Expanded {
                         state.scroll_y = 0.0;
@@ -7612,13 +7633,40 @@ unsafe fn wnd_proc_inner(
                         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         state.transition_to(ViewState::Peek, false, true, None);
                     }
+                } else if has_silent_unread {
+                    if !state.busy_lock
+                        && state.view == ViewState::Peek
+                        && should_auto_hide_synced_peek(&items, state.peek_item_key.as_deref())
+                    {
+                        state.trigger_peek_disappear(PeekDisappearMode::SyncedRead);
+                    } else if state.view == ViewState::Expanded {
+                        if cur_unread != prev_unread {
+                            state.trigger_header_count_tick(prev_unread, cur_unread);
+                        }
+                        state.sync_anim_timer();
+                        state.render_and_present();
+                    } else if !state.busy_lock && state.view == ViewState::Silent {
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        state.transition_to(ViewState::Standby, false, false, None);
+                    } else {
+                        state.sync_anim_timer();
+                        state.render_and_present();
+                    }
                 } else {
                     if !state.busy_lock
+                        && state.view == ViewState::Peek
+                        && should_auto_hide_synced_peek(&items, state.peek_item_key.as_deref())
+                    {
+                        state.trigger_peek_disappear(PeekDisappearMode::SyncedRead);
+                    } else if !state.busy_lock
                         && state.view == ViewState::Standby
                         && !items.iter().any(|i| !i.read)
                     {
                         state.collapse_standby_to_silent();
                     } else {
+                        if state.view == ViewState::Expanded && cur_unread != prev_unread {
+                            state.trigger_header_count_tick(prev_unread, cur_unread);
+                        }
                         state.sync_anim_timer();
                         state.render_and_present();
                     }
@@ -7656,7 +7704,16 @@ unsafe fn wnd_proc_inner(
                 let state = &mut *ptr;
                 state.stop_flag.store(true, Ordering::Relaxed);
                 state.remove_tray_icon();
-                if let Some(icon) = state.tray_icon.take() {
+                if let Some(icon) = state.tray_icon_caution.take() {
+                    let _ = DestroyIcon(icon);
+                }
+                if let Some(icon) = state.tray_icon_unread.take() {
+                    let _ = DestroyIcon(icon);
+                }
+                if let Some(icon) = state.tray_icon_standby.take() {
+                    let _ = DestroyIcon(icon);
+                }
+                if let Some(icon) = state.app_icon.take() {
                     let _ = DestroyIcon(icon);
                 }
                 let _ = KillTimer(hwnd, TIMER_REFRESH_TIME);
@@ -7684,14 +7741,17 @@ pub fn run(
 
         let hinstance = HINSTANCE(GetModuleHandleW(None).unwrap().0);
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-        let tray_icon = create_tray_icon();
+        let app_icon = load_app_icon();
+        let tray_icon_caution = create_tray_icon_for_tone(ShellTone::Caution);
+        let tray_icon_unread = create_tray_icon_for_tone(ShellTone::Unread);
+        let tray_icon_standby = create_tray_icon_for_tone(ShellTone::Standby);
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance,
             lpszClassName: WINDOW_CLASS_NAME,
             hCursor: cursor,
-            hIcon: tray_icon.unwrap_or_default(),
+            hIcon: app_icon.or(tray_icon_caution).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -7737,9 +7797,11 @@ pub fn run(
             hwnd,
             config,
             shared.clone(),
-            force_refresh.clone(),
             stop_flag.clone(),
-            tray_icon,
+            tray_icon_caution,
+            tray_icon_unread,
+            tray_icon_standby,
+            app_icon,
         ));
         state.add_tray_icon();
         let raw_ptr = Box::into_raw(state);
@@ -7949,6 +8011,16 @@ mod tests {
         assert!(!store.items[0].read);
         assert!(store.dismissed_keys.is_empty());
 
+        // SyncedRead also leaves history untouched because wpn already synced it.
+        assert!(!apply_peek_disappear_to_history(
+            &mut store,
+            PeekDisappearMode::SyncedRead,
+            &key
+        ));
+        assert_eq!(store.items.len(), 1);
+        assert!(!store.items[0].read);
+        assert!(store.dismissed_keys.is_empty());
+
         // Read marks it read while keeping it in history.
         assert!(apply_peek_disappear_to_history(
             &mut store,
@@ -7958,6 +8030,55 @@ mod tests {
         assert_eq!(store.items.len(), 1);
         assert!(store.items[0].read);
         assert!(store.dismissed_keys.is_empty());
+    }
+
+    #[test]
+    fn peek_close_and_timeout_skip_ribbon_while_read_modes_keep_it() {
+        assert!(peek_disappear_ribbon(PeekDisappearMode::Close).is_none());
+        assert!(peek_disappear_ribbon(PeekDisappearMode::Timeout).is_none());
+        assert!(peek_disappear_ribbon(PeekDisappearMode::Read).is_some());
+        assert!(peek_disappear_ribbon(PeekDisappearMode::SyncedRead).is_some());
+    }
+
+    #[test]
+    fn should_auto_hide_synced_peek_checks_current_item_read_state() {
+        use crate::model::classify_notification;
+
+        let u1 = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cmd1".into()],
+            1,
+            "sp-1",
+            134_429_265_309_689_373,
+        );
+        let mut r1 = u1.clone();
+        r1.key = "sp-read".into();
+        r1.read = true;
+        let mut u2 = u1.clone();
+        u2.key = "sp-2".into();
+
+        // None key never auto-hides.
+        assert!(!should_auto_hide_synced_peek(&[r1.clone()], None));
+        // Unread current item stays visible (whether or not other read items exist).
+        assert!(!should_auto_hide_synced_peek(
+            &[u1.clone()],
+            Some(u1.key.as_str())
+        ));
+        assert!(!should_auto_hide_synced_peek(
+            &[r1.clone(), u1.clone()],
+            Some(u1.key.as_str())
+        ));
+        // Read current item hides both when alone and when another unread item exists.
+        assert!(should_auto_hide_synced_peek(
+            &[r1.clone()],
+            Some(r1.key.as_str())
+        ));
+        assert!(should_auto_hide_synced_peek(
+            &[r1.clone(), u2.clone()],
+            Some(r1.key.as_str())
+        ));
+        // Missing key hides.
+        assert!(should_auto_hide_synced_peek(&[u2], Some("sp-missing")));
     }
 
     #[test]
@@ -8087,5 +8208,47 @@ mod tests {
             origin,
             96.0
         ));
+    }
+
+    #[test]
+    fn tray_tone_reflects_unread_priority() {
+        let make = |kind: NotifKind, read: bool| NotifItem {
+            key: "k".into(),
+            app_id: "electron.app.Antigravity".into(),
+            kind,
+            badge: String::new(),
+            title: String::new(),
+            body: String::new(),
+            conversation_hint: None,
+            conversation_id: None,
+            arrival_unix_secs: 0,
+            arrival_filetime: 0,
+            read,
+            manual_unread_floor: 0,
+        };
+        assert_eq!(tray_tone_for_items(&[]), ShellTone::Standby);
+        assert_eq!(
+            tray_tone_for_items(&[make(NotifKind::Approval, true)]),
+            ShellTone::Standby
+        );
+        assert_eq!(
+            tray_tone_for_items(&[make(NotifKind::Finished, false)]),
+            ShellTone::Unread
+        );
+        assert_eq!(
+            tray_tone_for_items(&[make(NotifKind::ManualUnread, false)]),
+            ShellTone::Unread
+        );
+        assert_eq!(
+            tray_tone_for_items(&[make(NotifKind::ManualUnread, true)]),
+            ShellTone::Standby
+        );
+        assert_eq!(
+            tray_tone_for_items(&[
+                make(NotifKind::Finished, false),
+                make(NotifKind::Question, false),
+            ]),
+            ShellTone::Caution
+        );
     }
 }

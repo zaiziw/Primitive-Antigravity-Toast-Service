@@ -153,6 +153,13 @@ code, pre {
   white-space: nowrap;
 }
 
+.nav-brand-icon {
+  width: 22px;
+  height: 22px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .nav-brand-bar {
   width: 5px;
   height: 20px;

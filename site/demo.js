@@ -1673,7 +1673,20 @@
     scheduleSilentReturnIfIdle();
   });
   el.btnClearAll.addEventListener('click', () => {
-    state.items = [];
+    const remaining = state.items.filter((i) => !i.read);
+    if (remaining.length === state.items.length) {
+      if (state.items.length > 0) {
+        el.jumpBannerTag.textContent = 'PATS // INFO';
+        el.jumpBannerText.textContent = '没有可清空的已读通知（未读已保留）';
+        el.jumpBanner.classList.add('show');
+        clearTimeout(state.jumpBannerTimer);
+        state.jumpBannerTimer = window.setTimeout(() => {
+          el.jumpBanner.classList.remove('show');
+        }, 2000);
+      }
+      return;
+    }
+    state.items = remaining;
     renderAll();
     scheduleSilentReturnIfIdle();
   });

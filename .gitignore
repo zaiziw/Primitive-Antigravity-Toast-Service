@@ -9,6 +9,7 @@ history.json
 
 # Local assistant context with machine-specific config
 GEMINI.md
+.agents/
 
 # OS & editor files
 .DS_Store

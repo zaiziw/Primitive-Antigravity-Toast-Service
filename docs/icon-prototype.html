@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PATS · F6 动态三态菱形与画布占比原型</title>
+  <link id="live-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --ak-canvas: #E9EBE7;
+      --ak-paper: #F3F4EF;
+      --ak-recessed: #E1E4DF;
+      --ak-graphite: #1D2126;
+      --ak-ink: #111315;
+      --ak-border: #AEB4AF;
+      --ak-border-soft: #C5CAC5;
+      --ak-text: #171A1D;
+      --ak-body: #41494E;
+      --ak-meta: #525B61;
+      --ak-yellow: #FFD802;
+      --ak-blue: #0098DC;
+      --ak-blue-dark: #0075A8;
+      --ak-green: #46C47C;
+      --ak-orange: #F6540E;
+      --font-sans: "Microsoft YaHei UI", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+      --font-mono: "Consolas", "Cascadia Mono", "SFMono-Regular", monospace;
+      --ease-std: cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--ak-canvas);
+      background-image:
+        linear-gradient(rgba(17, 19, 21, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(17, 19, 21, 0.05) 1px, transparent 1px);
+      background-size: 24px 24px;
+      color: var(--ak-text);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button { font-family: inherit; cursor: pointer; }
+    code { font-family: var(--font-mono); font-size: 0.92em; background: rgba(17, 19, 21, 0.07); padding: 1px 5px; border-radius: 2px; }
+
+    .wrap { max-width: 1360px; margin: 0 auto; padding: 0 20px 64px; }
+
+    .hero { background: var(--ak-paper); border-bottom: 2px solid var(--ak-ink); }
+    .hero-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 20px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      color: var(--ak-meta);
+      margin-bottom: 6px;
+    }
+    .hero-dot { width: 7px; height: 7px; background: var(--ak-yellow); border: 1px solid var(--ak-ink); display: inline-block; }
+    .hero h1 { margin: 0; font-size: 24px; font-weight: 900; letter-spacing: -0.02em; color: var(--ak-ink); }
+    .hero-sub { margin: 4px 0 0; font-size: 13px; color: var(--ak-body); }
+
+    .recipe-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .recipe-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      background: var(--ak-recessed);
+      border: 1px solid var(--ak-border);
+      border-left: 3px solid var(--ak-ink);
+      clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+    }
+    .recipe-pill.is-g { border-left-color: var(--ak-green); }
+    .recipe-pill.is-y { border-left-color: var(--ak-yellow); }
+    .hazard-strip { height: 4px; background: repeating-linear-gradient(-45deg, var(--ak-yellow) 0 8px, var(--ak-ink) 8px 16px); }
+
+    .control-bar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(243, 244, 239, 0.96);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--ak-border);
+      box-shadow: 0 3px 12px rgba(17, 19, 21, 0.06);
+    }
+    .control-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+    }
+    .ctrl-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .ctrl-label { font-family: var(--font-mono); font-size: 10px; font-weight: 800; letter-spacing: 0.09em; color: var(--ak-meta); white-space: nowrap; }
+    .seg { display: inline-flex; background: var(--ak-ink); padding: 2px; gap: 2px; }
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: rgba(243, 244, 239, 0.78);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 5px 8px;
+      transition: background 0.12s var(--ease-std), color 0.12s var(--ease-std);
+      white-space: nowrap;
+    }
+    .seg button:hover { color: #fff; background: rgba(255, 255, 255, 0.09); }
+    .seg button.active { background: var(--ak-yellow); color: var(--ak-ink); }
+
+    .btn-cycle {
+      border: 1px solid var(--ak-ink);
+      background: var(--ak-paper);
+      color: var(--ak-ink);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 5px 10px;
+      white-space: nowrap;
+    }
+    .btn-cycle.active { background: var(--ak-blue); color: #fff; border-color: var(--ak-blue-dark); }
+
+    .btn-sync-fav {
+      margin-left: auto;
+      border: 1px solid var(--ak-ink);
+      background: var(--ak-yellow);
+      color: var(--ak-ink);
+      font-size: 12px;
+      font-weight: 800;
+      padding: 6px 12px;
+      clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+      white-space: nowrap;
+    }
+    .btn-sync-fav:hover { background: var(--ak-ink); color: var(--ak-yellow); }
+
+    .sec-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 26px 0 12px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--ak-border);
+    }
+    .sec-title { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 900; margin: 0; }
+    .sec-title::before { content: ""; width: 4px; height: 16px; background: var(--ak-blue); display: inline-block; }
+    .sec-meta { font-family: var(--font-mono); font-size: 11px; color: var(--ak-meta); }
+
+    /* ===== Palette Cards (2x2) ===== */
+    .palette-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 900px) { .palette-grid { grid-template-columns: 1fr; } }
+
+    .p-card {
+      background: var(--ak-paper);
+      border: 1px solid var(--ak-border);
+      clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+      padding: 14px 16px 14px 18px;
+      position: relative;
+      cursor: pointer;
+      transition: transform 0.14s var(--ease-std), border-color 0.14s var(--ease-std), box-shadow 0.14s var(--ease-std);
+    }
+    .p-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ak-border); }
+    .p-card:hover { border-color: var(--ak-ink); transform: translateY(-1px); }
+    .p-card.active {
+      border-color: var(--ak-ink);
+      box-shadow: 0 0 0 2px var(--ak-yellow), 6px 6px 0 rgba(17, 19, 21, 0.14);
+      background: #FFFDF3;
+    }
+    .p-card.active::before { background: var(--ak-yellow); }
+
+    .p-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+    .p-code { font-family: var(--font-mono); font-size: 11px; font-weight: 800; color: var(--ak-blue-dark); }
+    .p-card.active .p-code { color: var(--ak-ink); }
+    .p-title { font-size: 16px; font-weight: 900; color: var(--ak-ink); margin: 2px 0 0; }
+    .p-tag { font-family: var(--font-mono); font-size: 10px; font-weight: 700; padding: 2px 7px; background: var(--ak-recessed); border: 1px solid rgba(17,19,21,0.14); }
+    .p-tag.rec { background: #FFF3B0; color: #5C4900; border-color: #C4A200; }
+
+    .p-states {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      padding: 12px;
+      border: 1px solid rgba(17, 19, 21, 0.12);
+      transition: background 0.15s var(--ease-std);
+    }
+    .backdrop-neutral .p-states {
+      background-color: #DCDFD9;
+      background-image:
+        linear-gradient(45deg, rgba(17,19,21,0.05) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(17,19,21,0.05) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(17,19,21,0.05) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(17,19,21,0.05) 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .backdrop-dark .p-states { background: #202020; border-color: #353535; color: #E6E9ED; }
+    .backdrop-light .p-states { background: #EEF2F7; border-color: #C9D2DE; color: #171A1D; }
+
+    .st-cell { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+    .st-label { font-family: var(--font-mono); font-size: 10px; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; }
+    .st-chip { width: 8px; height: 8px; transform: rotate(45deg); border: 1px solid rgba(0,0,0,0.35); display: inline-block; }
+    .st-smalls { display: flex; align-items: center; gap: 10px; padding-top: 6px; border-top: 1px dashed rgba(128,136,142,0.35); width: 100%; justify-content: center; }
+    .st-mini { display: flex; flex-direction: column; align-items: center; gap: 2px; font-family: var(--font-mono); font-size: 9px; opacity: 0.78; }
+    .p-note { margin: 10px 0 0; font-size: 12px; color: var(--ak-body); }
+
+    /* ===== Fill-Ratio Comparison ===== */
+    .panel { background: var(--ak-paper); border: 1px solid var(--ak-border); padding: 14px 16px; }
+    .ratio-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .ratio-table th, .ratio-table td { border: 1px solid var(--ak-border-soft); padding: 10px; text-align: center; vertical-align: middle; }
+    .ratio-table th { background: var(--ak-recessed); font-family: var(--font-mono); font-size: 11px; font-weight: 800; }
+    .rc-dark { background: #202020; color: #F3F4EF; }
+    .rc-light { background: #EEF2F7; color: #171A1D; }
+    .rc-group { display: inline-flex; align-items: center; gap: 12px; }
+    .rc-item { display: inline-flex; flex-direction: column; align-items: center; gap: 3px; font-family: var(--font-mono); font-size: 9px; opacity: 0.85; }
+    .ratio-col-active { outline: 2px solid var(--ak-yellow); outline-offset: -2px; }
+
+    /* ===== Win11 Live Taskbar ===== */
+    .win11-bars { display: flex; flex-direction: column; gap: 12px; }
+    .win11-bar {
+      height: 46px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: "Segoe UI", var(--font-sans);
+      border: 1px solid rgba(0, 0, 0, 0.14);
+    }
+    .win11-bar.dark { background: rgba(32, 32, 32, 0.96); color: #F3F4F6; border-top: 1px solid rgba(255,255,255,0.09); }
+    .win11-bar.light { background: rgba(243, 246, 250, 0.98); color: #1A1D21; border-top: 1px solid #fff; }
+    .win11-mode-lbl { font-family: var(--font-mono); font-size: 10px; opacity: 0.72; display: inline-flex; align-items: center; gap: 8px; }
+    .live-badge { font-weight: 800; padding: 2px 7px; background: rgba(255,216,2,0.18); border: 1px solid rgba(255,216,2,0.6); color: #FFE23D; }
+    .win11-bar.light .live-badge { color: #7A6300; background: #FFF5C0; border-color: #C4A200; }
+
+    .tray-cluster { display: flex; align-items: center; gap: 8px; }
+    .tb-slot { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 4px; }
+    .win11-bar.dark .tb-slot.is-live { background: rgba(255,255,255,0.09); }
+    .win11-bar.light .tb-slot.is-live { background: rgba(255,255,255,0.75); }
+    .tb-slot small { font-family: var(--font-mono); font-size: 9px; opacity: 0.75; }
+    .tb-sep { width: 1px; height: 18px; background: rgba(128,136,146,0.35); }
+    .tb-sys { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; opacity: 0.85; }
+    .tb-clock { text-align: right; line-height: 1.15; font-size: 10px; font-variant-numeric: tabular-nums; }
+
+    /* ===== Loupe & Static ===== */
+    .bottom-grid { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 16px; margin-top: 16px; }
+    @media (max-width: 1020px) { .bottom-grid { grid-template-columns: 1fr; } }
+
+    .loupe-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .loupe-header .t { font-family: var(--font-mono); font-size: 12px; font-weight: 800; }
+    .grid-toggle { border: 1px solid var(--ak-border); background: var(--ak-recessed); font-family: var(--font-mono); font-size: 10px; font-weight: 700; padding: 3px 8px; }
+    .grid-toggle.active { background: var(--ak-ink); color: var(--ak-yellow); border-color: var(--ak-ink); }
+
+    .loupe-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      padding: 14px;
+      background: #1B1F25;
+      border: 1px solid #303741;
+      color: #D7DADD;
+    }
+    @media (max-width: 680px) { .loupe-strip { grid-template-columns: 1fr; } }
+    .loupe-col { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .loupe-col-lbl { font-family: var(--font-mono); font-size: 11px; font-weight: 800; }
+    .loupe-pair { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+    .loupe-frame {
+      position: relative;
+      background-color: #262C33;
+      background-image:
+        linear-gradient(45deg, rgba(255,255,255,0.05) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(255,255,255,0.05) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.05) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.05) 75%);
+      background-size: 12px 12px;
+      background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+      border: 1px solid #434B55;
+      line-height: 0;
+    }
+    .loupe-grid-overlay { position: absolute; inset: 0; pointer-events: none; }
+    .loupe-grid-overlay.g16 { background-image: linear-gradient(to right, rgba(255,255,255,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.14) 1px, transparent 1px); background-size: 8px 8px; }
+    .loupe-grid-overlay.g20 { background-image: linear-gradient(to right, rgba(255,255,255,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.14) 1px, transparent 1px); background-size: 6px 6px; }
+    .loupe-grid-overlay.hidden { display: none; }
+    .loupe-sub { font-family: var(--font-mono); font-size: 9px; color: #A6B0BA; }
+
+    .exp-box { border: 1px solid var(--ak-border-soft); padding: 10px 12px; margin-bottom: 10px; background: #fff; color: #1A1D21; }
+    .exp-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 12px; background: #E9F3FC; border-radius: 2px; margin-bottom: 8px; }
+    .exp-row .col-meta { margin-left: auto; font-family: var(--font-mono); font-size: 10px; opacity: 0.65; }
+    .exp-tiles { display: flex; align-items: flex-end; gap: 18px; padding-top: 4px; }
+    .exp-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10px; }
+
+    .nav-mock {
+      height: 46px;
+      padding: 0 14px;
+      background: #F3F4EF;
+      border: 1px solid var(--ak-border);
+      border-bottom: 2px solid var(--ak-ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .nav-mock-brand { display: inline-flex; align-items: center; gap: 9px; font-family: var(--font-mono); font-weight: 800; font-size: 13px; letter-spacing: 0.08em; }
+    .nav-mock-ver { font-size: 10px; padding: 1px 6px; background: var(--ak-graphite); color: var(--ak-paper); }
+
+    .foot-note {
+      margin-top: 14px;
+      padding: 12px 16px;
+      background: var(--ak-paper);
+      border: 1px solid var(--ak-border);
+      border-left: 4px solid var(--ak-blue);
+      font-size: 12px;
+      color: var(--ak-body);
+    }
+
+    canvas.px { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+    .svg-box { display: block; line-height: 0; }
+    .svg-box svg { display: block; }
+  </style>
+</head>
+<body class="backdrop-neutral">
+  <header class="hero">
+    <div class="hero-inner">
+      <div>
+        <div class="hero-kicker"><span class="hero-dot"></span>PATS // F6 3-STATE DYNAMIC DIAMOND &amp; CANVAS-FILL PROTOTYPE</div>
+        <h1>F6 动态三态菱形 · 画布占比与配色原型</h1>
+        <p class="hero-sub">保持定稿 F6 拱翼不变，对比 <strong>S0 / S1 / S2 画布占比</strong>（放大菱形防止 16px 看不清）与 <strong>P1–P4 三态菱形配色</strong>（待机 / 未读已完成 / 待审批）。</p>
+      </div>
+      <div class="recipe-pills">
+        <span class="recipe-pill">Standby · 全部已读</span>
+        <span class="recipe-pill is-g">Unread · 未读已完成</span>
+        <span class="recipe-pill is-y">Caution · 待审批/待回答</span>
+      </div>
+    </div>
+    <div class="hazard-strip"></div>
+  </header>
+
+  <div class="control-bar">
+    <div class="control-inner">
+      <div class="ctrl-group">
+        <span class="ctrl-label">画布占比</span>
+        <div class="seg" id="ctrl-scale">
+          <button type="button" data-val="S0">S0 当前对照</button>
+          <button type="button" data-val="S1" class="active">S1 紧凑画满</button>
+          <button type="button" data-val="S2">S2 极限画满</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">菱形护边</span>
+        <div class="seg" id="ctrl-frame">
+          <button type="button" data-val="backing" class="active">立体背衬</button>
+          <button type="button" data-val="outline">全包围描边</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">底色</span>
+        <div class="seg" id="ctrl-backdrop">
+          <button type="button" data-val="neutral" class="active">中性</button>
+          <button type="button" data-val="dark">深色</button>
+          <button type="button" data-val="light">浅色</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">模拟态</span>
+        <div class="seg" id="ctrl-state">
+          <button type="button" data-val="standby">待机</button>
+          <button type="button" data-val="unread">已完成</button>
+          <button type="button" data-val="caution" class="active">待审批</button>
+        </div>
+        <button type="button" class="btn-cycle" id="btn-cycle">▶ 轮播三态</button>
+      </div>
+
+      <button type="button" class="btn-sync-fav" id="btn-sync-favicon">同步当前态到标签页 Favicon</button>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <!-- 1. Palette Cards -->
+    <div class="sec-head">
+      <h2 class="sec-title">四组三态菱形配色对比（P1–P4）</h2>
+      <span class="sec-meta">点击任意卡片选中该配色，联动下方占比对比、任务栏实测与栅格放大镜</span>
+    </div>
+    <section class="palette-grid" id="palette-grid"></section>
+
+    <!-- 2. Direct Fill-Ratio Comparison -->
+    <div class="sec-head">
+      <h2 class="sec-title">画布占比直比（S0 当前 vs S1 紧凑画满 vs S2 极限画满）</h2>
+      <span class="sec-meta" id="ratio-meta">当前配色：P1 · 零撞色推荐</span>
+    </div>
+    <section class="panel" style="overflow-x:auto;">
+      <table class="ratio-table" id="ratio-table"></table>
+    </section>
+
+    <!-- 3. Live Win11 Taskbar Tray Simulator -->
+    <div class="sec-head">
+      <h2 class="sec-title">Windows 11 任务栏托盘实时状态模拟</h2>
+      <span class="sec-meta">左侧为实时切换槽位（可点顶部「▶ 轮播三态」），右侧并排展示全部三态</span>
+    </div>
+    <section class="panel">
+      <div class="win11-bars">
+        <div class="win11-bar dark">
+          <span class="win11-mode-lbl">DARK MICA <span class="live-badge" id="live-lbl-dark">CAUTION</span></span>
+          <div class="tray-cluster">
+            <span class="tb-slot is-live" title="实时状态 16px"><span id="live-d-16"></span><small>实时16</small></span>
+            <span class="tb-slot is-live" title="实时状态 20px"><span id="live-d-20"></span><small>实时20</small></span>
+            <span class="tb-sep"></span>
+            <span class="tb-slot" title="待机 16/20"><span id="all-d-s16"></span><span id="all-d-s20"></span><small>待机</small></span>
+            <span class="tb-slot" title="未读已完成 16/20"><span id="all-d-u16"></span><span id="all-d-u20"></span><small>完成</small></span>
+            <span class="tb-slot" title="待审批 16/20"><span id="all-d-c16"></span><span id="all-d-c20"></span><small>审批</small></span>
+            <span class="tb-sep"></span>
+            <span class="tb-sys"><span>中</span><span>ᯤ</span><span>🔊</span></span>
+            <span class="tb-clock">21:48<br/>2027/01/01</span>
+          </div>
+        </div>
+
+        <div class="win11-bar light">
+          <span class="win11-mode-lbl">LIGHT MICA <span class="live-badge" id="live-lbl-light">CAUTION</span></span>
+          <div class="tray-cluster">
+            <span class="tb-slot is-live" title="实时状态 16px"><span id="live-l-16"></span><small>实时16</small></span>
+            <span class="tb-slot is-live" title="实时状态 20px"><span id="live-l-20"></span><small>实时20</small></span>
+            <span class="tb-sep"></span>
+            <span class="tb-slot" title="待机 16/20"><span id="all-l-s16"></span><span id="all-l-s20"></span><small>待机</small></span>
+            <span class="tb-slot" title="未读已完成 16/20"><span id="all-l-u16"></span><span id="all-l-u20"></span><small>完成</small></span>
+            <span class="tb-slot" title="待审批 16/20"><span id="all-l-c16"></span><span id="all-l-c20"></span><small>审批</small></span>
+            <span class="tb-sep"></span>
+            <span class="tb-sys"><span>中</span><span>ᯤ</span><span>🔊</span></span>
+            <span class="tb-clock">21:48<br/>2027/01/01</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Actual-Raster Pixel Loupe + Static Consistency -->
+    <div class="bottom-grid">
+      <section class="panel">
+        <div class="loupe-header">
+          <span class="t" id="loupe-title">RASTER LOUPE // 三态 16×16 (×8) 与 20×20 (×6) 实栅格放大</span>
+          <button type="button" class="grid-toggle active" id="btn-toggle-grid">网格线: 开</button>
+        </div>
+        <div class="loupe-strip">
+          <div class="loupe-col">
+            <span class="loupe-col-lbl">Standby · 全部已读</span>
+            <div class="loupe-pair">
+              <div><div class="loupe-frame" style="width:128px;height:128px;"><canvas id="lp-s-16" class="px" width="128" height="128"></canvas><div class="loupe-grid-overlay g16"></div></div><div class="loupe-sub" style="text-align:center;">16px ×8</div></div>
+              <div><div class="loupe-frame" style="width:120px;height:120px;"><canvas id="lp-s-20" class="px" width="120" height="120"></canvas><div class="loupe-grid-overlay g20"></div></div><div class="loupe-sub" style="text-align:center;">20px ×6</div></div>
+            </div>
+          </div>
+          <div class="loupe-col">
+            <span class="loupe-col-lbl">Unread · 未读已完成</span>
+            <div class="loupe-pair">
+              <div><div class="loupe-frame" style="width:128px;height:128px;"><canvas id="lp-u-16" class="px" width="128" height="128"></canvas><div class="loupe-grid-overlay g16"></div></div><div class="loupe-sub" style="text-align:center;">16px ×8</div></div>
+              <div><div class="loupe-frame" style="width:120px;height:120px;"><canvas id="lp-u-20" class="px" width="120" height="120"></canvas><div class="loupe-grid-overlay g20"></div></div><div class="loupe-sub" style="text-align:center;">20px ×6</div></div>
+            </div>
+          </div>
+          <div class="loupe-col">
+            <span class="loupe-col-lbl">Caution · 待审批</span>
+            <div class="loupe-pair">
+              <div><div class="loupe-frame" style="width:128px;height:128px;"><canvas id="lp-c-16" class="px" width="128" height="128"></canvas><div class="loupe-grid-overlay g16"></div></div><div class="loupe-sub" style="text-align:center;">16px ×8</div></div>
+              <div><div class="loupe-frame" style="width:120px;height:120px;"><canvas id="lp-c-20" class="px" width="120" height="120"></canvas><div class="loupe-grid-overlay g20"></div></div><div class="loupe-sub" style="text-align:center;">20px ×6</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="loupe-header">
+          <span class="t">静态资源一致性检查（.exe &amp; 展示站）</span>
+        </div>
+        <div class="exp-box">
+          <div class="exp-row">
+            <span id="static-exp-16"></span>
+            <span><strong>agy-notif-bar.exe</strong></span>
+            <span class="col-meta">静态默认态</span>
+          </div>
+          <div class="exp-tiles">
+            <div class="exp-tile"><span id="static-exp-32"></span><span>32px</span></div>
+            <div class="exp-tile"><span id="static-exp-48"></span><span>48px</span></div>
+            <div class="exp-tile"><span id="static-exp-64"></span><span>64px</span></div>
+          </div>
+        </div>
+        <div class="nav-mock">
+          <div class="nav-mock-brand">
+            <span id="static-nav-22"></span>
+            <span>PATS // NOTIF</span>
+            <span class="nav-mock-ver">v0.2.0</span>
+          </div>
+          <span style="font-family:var(--font-mono);font-size:10px;color:var(--ak-meta);">顶栏 22px</span>
+        </div>
+      </section>
+    </div>
+
+    <div class="foot-note">
+      <strong>确认后落地方式：</strong>
+      选定「画布占比（S0/S1/S2）+ 菱形护边 + 三态配色（P1–P4）」后，编译期预生成 3 份 8×8 超采样 <code>.ico</code>（主图标 ID <code>1</code> 与 2 份托盘变体 ID <code>2 / 3</code>，体积仅增约 35 KB），
+      启动时缓存 3 个原生尺寸 <code>HICON</code>，仅在 <code>ShellTone</code> 变更时调用一次 <code>Shell_NotifyIconW(NIM_MODIFY)</code>，平时零开销。
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+
+      let svgUid = 0;
+      const nextUid = () => `st${++svgUid}`;
+
+      const ARCH_POLY = '22,6 42,6 62,58 53,58 47,41 32,33 17,41 11,58 2,58';
+
+      const SCALES = {
+        S0: {
+          id: 'S0',
+          label: 'S0 当前线上版对照',
+          desc: 'scale 0.875 · 菱标 3.1px@16',
+          scale: 0.875, tx: 4.0, ty: 4.5, backTy: 7.2,
+          diaCy: 48.0, diaR: 6.2, backDy: 1.8,
+        },
+        S1: {
+          id: 'S1',
+          label: 'S1 紧凑画满（推荐）',
+          desc: 'scale 1.00 · 菱标 4.2px@16',
+          scale: 1.0, tx: 0.0, ty: -1.5, backTy: 1.5,
+          diaCy: 49.2, diaR: 8.4, backDy: 2.0,
+        },
+        S2: {
+          id: 'S2',
+          label: 'S2 极限画满',
+          desc: 'scale 1.04 · 菱标 4.9px@16',
+          scale: 1.04, tx: -1.28, ty: -3.8, backTy: -0.8,
+          diaCy: 49.5, diaR: 9.8, backDy: 2.0,
+        },
+      };
+
+      const PALETTES = [
+        {
+          id: 'P1',
+          name: '零撞色推荐（灰 / 绿 / 黄）',
+          tag: '推荐',
+          rec: true,
+          note: '绿（已完成）与黄（待审批）都和蓝色拱腿零撞色，且待审批与静态 .exe 保持一致。',
+          states: {
+            standby: { label: '待机', c0: '#7B8590', c1: '#525B64', rim: null },
+            unread:  { label: '完成', c0: '#5EE096', c1: '#2DB36B', rim: null },
+            caution: { label: '审批', c0: '#FFE23D', c1: '#EAA900', rim: null },
+          },
+        },
+        {
+          id: 'P2',
+          name: '强警高对比（灰 / 绿 / 橙）',
+          tag: '最抓眼',
+          rec: true,
+          note: '待审批改用 AK 强调橙红 #F6540E，既不撞蓝腿也不撞黄冠，16px 下像警示灯一样醒目。',
+          states: {
+            standby: { label: '待机', c0: '#7B8590', c1: '#525B64', rim: null },
+            unread:  { label: '完成', c0: '#5EE096', c1: '#2DB36B', rim: null },
+            caution: { label: '审批', c0: '#FF7A38', c1: '#E04400', rim: null },
+          },
+        },
+        {
+          id: 'P3',
+          name: '严格同侧栏（灰 / 青蓝 / 黄）',
+          tag: '同色系',
+          rec: false,
+          note: '与侧栏 ShellTone::signal_rgb 完全一致；可实看青蓝菱标紧贴蓝拱腿时 16px 区分度。',
+          states: {
+            standby: { label: '待机', c0: '#7B8590', c1: '#525B64', rim: null },
+            unread:  { label: '完成', c0: '#4FD2FF', c1: '#0098DC', rim: null },
+            caution: { label: '审批', c0: '#FFE23D', c1: '#EAA900', rim: null },
+          },
+        },
+        {
+          id: 'P4',
+          name: '待机熄灭核（暗核 / 绿 / 黄）',
+          tag: '反差大',
+          rec: false,
+          note: '待机态把菱标压成深石墨熄灭灯（配暗灰细边），有新通知点亮时对比感最强。',
+          states: {
+            standby: { label: '待机', c0: '#2E3640', c1: '#1A2027', rim: '#6D7782' },
+            unread:  { label: '完成', c0: '#5EE096', c1: '#2DB36B', rim: null },
+            caution: { label: '审批', c0: '#FFE23D', c1: '#EAA900', rim: null },
+          },
+        },
+      ];
+
+      const STATE_KEYS = ['standby', 'unread', 'caution'];
+      const STATE_TEXT = { standby: 'STANDBY // 待机', unread: 'UNREAD // 新完成', caution: 'CAUTION // 待审批' };
+
+      const state = {
+        scaleId: 'S1',
+        diaFrame: 'backing', // 'backing' | 'outline'
+        paletteId: 'P1',
+        backdrop: 'neutral', // 'neutral' | 'dark' | 'light'
+        liveState: 'caution',
+        showGrid: true,
+        cycleTimer: null,
+      };
+
+      const getPal = (id) => PALETTES.find((p) => p.id === id) || PALETTES[0];
+
+      function makeSvgString(scaleCfg, palCfg, stKey, diaFrame, size) {
+        const uid = nextUid();
+        const st = palCfg.states[stKey] || palCfg.states.caution;
+        const cid = `${uid}c`;
+        const gY = `${uid}y`;
+        const gBl = `${uid}bl`;
+        const gBr = `${uid}br`;
+        const gD = `${uid}d`;
+
+        const cy = scaleCfg.diaCy;
+        const r = scaleCfg.diaR;
+        const bcy = cy + scaleCfg.backDy;
+        const frontDia = `32,${(cy - r).toFixed(2)} ${(32 + r).toFixed(2)},${cy.toFixed(2)} 32,${(cy + r).toFixed(2)} ${(32 - r).toFixed(2)},${cy.toFixed(2)}`;
+        const backDia = `32,${(bcy - r).toFixed(2)} ${(32 + r).toFixed(2)},${bcy.toFixed(2)} 32,${(bcy + r).toFixed(2)} ${(32 - r).toFixed(2)},${bcy.toFixed(2)}`;
+
+        const frontStroke = st.rim
+          ? ` stroke="${st.rim}" stroke-width="${size <= 24 ? 2.2 : 1.6}"`
+          : (diaFrame === 'outline' ? ` stroke="#141A22" stroke-width="${size <= 24 ? 2.1 : 1.5}"` : '');
+        const backEl = diaFrame === 'backing'
+          ? `<polygon points="${backDia}" fill="#1E2630" stroke="#0F172A" stroke-opacity="0.45" stroke-width="1"/>`
+          : `<polygon points="${backDia}" fill="rgba(15,23,42,0.28)"/>`;
+
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="${size}" height="${size}">
+          <defs>
+            <clipPath id="${cid}"><polygon points="${ARCH_POLY}"/></clipPath>
+            <linearGradient id="${gY}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FFE23D"/><stop offset="100%" stop-color="#EAA900"/></linearGradient>
+            <linearGradient id="${gBl}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2BC0FF"/><stop offset="100%" stop-color="#0098DC"/></linearGradient>
+            <linearGradient id="${gBr}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#38CCFF"/><stop offset="100%" stop-color="#008FD0"/></linearGradient>
+            <linearGradient id="${gD}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${st.c0}"/><stop offset="100%" stop-color="${st.c1}"/></linearGradient>
+          </defs>
+          <polygon transform="translate(${scaleCfg.tx} ${scaleCfg.backTy}) scale(${scaleCfg.scale})" points="${ARCH_POLY}" fill="#1E2630" stroke="#0F172A" stroke-opacity="0.45" stroke-width="1.2"/>
+          <g transform="translate(${scaleCfg.tx} ${scaleCfg.ty}) scale(${scaleCfg.scale})">
+            <g clip-path="url(#${cid})">
+              <rect x="0" y="0" width="64" height="64" fill="url(#${gBl})"/>
+              <polygon points="32,20 64,20 64,64 32,64" fill="url(#${gBr})"/>
+              <polygon points="18,0 64,0 64,35 12,18" fill="url(#${gY})"/>
+            </g>
+          </g>
+          ${backEl}
+          <polygon points="${frontDia}" fill="url(#${gD})"${frontStroke}/>
+        </svg>`;
+      }
+
+      function svgNode(scaleCfg, palCfg, stKey, size) {
+        const span = document.createElement('span');
+        span.className = 'svg-box';
+        span.style.width = `${size}px`;
+        span.style.height = `${size}px`;
+        span.innerHTML = makeSvgString(scaleCfg, palCfg, stKey, state.diaFrame, size);
+        return span;
+      }
+
+      function mount(id, node) {
+        const el = typeof id === 'string' ? document.getElementById(id) : id;
+        if (!el) return;
+        el.innerHTML = '';
+        el.appendChild(node);
+      }
+
+      let loupeTok = 0;
+      function rasterLoupe(scaleCfg, palCfg, stKey, nativeSize, canvasId, token) {
+        const out = document.getElementById(canvasId);
+        if (!out) return;
+        const ctx = out.getContext('2d');
+        const img = new Image();
+        img.onload = () => {
+          if (token !== loupeTok) return;
+          const off = document.createElement('canvas');
+          off.width = nativeSize;
+          off.height = nativeSize;
+          const octx = off.getContext('2d');
+          octx.clearRect(0, 0, nativeSize, nativeSize);
+          octx.drawImage(img, 0, 0, nativeSize, nativeSize);
+          ctx.clearRect(0, 0, out.width, out.height);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(off, 0, 0, out.width, out.height);
+        };
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(makeSvgString(scaleCfg, palCfg, stKey, state.diaFrame, nativeSize));
+      }
+
+      function renderPaletteCards() {
+        const grid = document.getElementById('palette-grid');
+        grid.innerHTML = '';
+        const sc = SCALES[state.scaleId];
+
+        PALETTES.forEach((p) => {
+          const card = document.createElement('article');
+          card.className = 'p-card' + (p.id === state.paletteId ? ' active' : '');
+
+          const head = document.createElement('div');
+          head.className = 'p-head';
+          const left = document.createElement('div');
+          left.innerHTML = `<div class="p-code">${p.id}</div><div class="p-title">${p.name}</div>`;
+          const tag = document.createElement('span');
+          tag.className = 'p-tag' + (p.rec ? ' rec' : '');
+          tag.textContent = p.tag;
+          head.append(left, tag);
+
+          const statesBox = document.createElement('div');
+          statesBox.className = 'p-states';
+          STATE_KEYS.forEach((sk) => {
+            const st = p.states[sk];
+            const cell = document.createElement('div');
+            cell.className = 'st-cell';
+            const lbl = document.createElement('div');
+            lbl.className = 'st-label';
+            lbl.innerHTML = `<span class="st-chip" style="background:${st.c0}"></span>${st.label}`;
+            cell.append(lbl, svgNode(sc, p, sk, 64));
+
+            const sm = document.createElement('div');
+            sm.className = 'st-smalls';
+            [16, 20].forEach((sz) => {
+              const m = document.createElement('div');
+              m.className = 'st-mini';
+              m.append(svgNode(sc, p, sk, sz), Object.assign(document.createElement('span'), { textContent: `${sz}` }));
+              sm.appendChild(m);
+            });
+            cell.appendChild(sm);
+            statesBox.appendChild(cell);
+          });
+
+          const note = document.createElement('p');
+          note.className = 'p-note';
+          note.textContent = p.note;
+
+          card.append(head, statesBox, note);
+          card.addEventListener('click', () => {
+            state.paletteId = p.id;
+            renderAll();
+          });
+          grid.appendChild(card);
+        });
+      }
+
+      function renderRatioTable() {
+        const pal = getPal(state.paletteId);
+        document.getElementById('ratio-meta').textContent = `当前配色：${pal.id} · ${pal.name}`;
+        const tbl = document.getElementById('ratio-table');
+        const cols = ['S0', 'S1', 'S2'];
+
+        let html = `<thead><tr><th>背景 / 尺寸</th>${cols.map((id) => `<th class="${id === state.scaleId ? 'ratio-col-active' : ''}">${SCALES[id].label}<br/><span style="font-weight:400;font-size:10px;opacity:0.75;">${SCALES[id].desc}</span></th>`).join('')}</tr></thead><tbody>`;
+        const rows = [
+          { label: '深色托盘 · 16px (100%)', cls: 'rc-dark', sz: 16 },
+          { label: '深色托盘 · 20px (125%)', cls: 'rc-dark', sz: 20 },
+          { label: '浅色托盘 · 16px (100%)', cls: 'rc-light', sz: 16 },
+          { label: '浅色托盘 · 20px (125%)', cls: 'rc-light', sz: 20 },
+        ];
+        rows.forEach((r, ri) => {
+          html += `<tr><th style="text-align:left;">${r.label}</th>${cols.map((id) => `<td class="${r.cls}${id === state.scaleId ? ' ratio-col-active' : ''}" data-r="${ri}" data-s="${id}"></td>`).join('')}</tr>`;
+        });
+        html += '</tbody>';
+        tbl.innerHTML = html;
+
+        tbl.querySelectorAll('td[data-s]').forEach((td) => {
+          const r = rows[Number(td.dataset.r)];
+          const sc = SCALES[td.dataset.s];
+          const grp = document.createElement('div');
+          grp.className = 'rc-group';
+          STATE_KEYS.forEach((sk) => {
+            const it = document.createElement('div');
+            it.className = 'rc-item';
+            it.append(svgNode(sc, pal, sk, r.sz), Object.assign(document.createElement('span'), { textContent: pal.states[sk].label }));
+            grp.appendChild(it);
+          });
+          td.appendChild(grp);
+        });
+      }
+
+      function renderLiveTaskbars() {
+        const sc = SCALES[state.scaleId];
+        const pal = getPal(state.paletteId);
+        document.getElementById('live-lbl-dark').textContent = STATE_TEXT[state.liveState];
+        document.getElementById('live-lbl-light').textContent = STATE_TEXT[state.liveState];
+
+        mount('live-d-16', svgNode(sc, pal, state.liveState, 16));
+        mount('live-d-20', svgNode(sc, pal, state.liveState, 20));
+        mount('live-l-16', svgNode(sc, pal, state.liveState, 16));
+        mount('live-l-20', svgNode(sc, pal, state.liveState, 20));
+
+        ['d', 'l'].forEach((m) => {
+          mount(`all-${m}-s16`, svgNode(sc, pal, 'standby', 16));
+          mount(`all-${m}-s20`, svgNode(sc, pal, 'standby', 20));
+          mount(`all-${m}-u16`, svgNode(sc, pal, 'unread', 16));
+          mount(`all-${m}-u20`, svgNode(sc, pal, 'unread', 20));
+          mount(`all-${m}-c16`, svgNode(sc, pal, 'caution', 16));
+          mount(`all-${m}-c20`, svgNode(sc, pal, 'caution', 20));
+        });
+      }
+
+      function renderLoupesAndStatic() {
+        const sc = SCALES[state.scaleId];
+        const pal = getPal(state.paletteId);
+        document.getElementById('loupe-title').textContent = `RASTER LOUPE // ${sc.id} + ${pal.id} · 三态 16×16 / 20×20 实栅格放大`;
+
+        const tok = ++loupeTok;
+        rasterLoupe(sc, pal, 'standby', 16, 'lp-s-16', tok);
+        rasterLoupe(sc, pal, 'standby', 20, 'lp-s-20', tok);
+        rasterLoupe(sc, pal, 'unread', 16, 'lp-u-16', tok);
+        rasterLoupe(sc, pal, 'unread', 20, 'lp-u-20', tok);
+        rasterLoupe(sc, pal, 'caution', 16, 'lp-c-16', tok);
+        rasterLoupe(sc, pal, 'caution', 20, 'lp-c-20', tok);
+
+        document.querySelectorAll('.loupe-grid-overlay').forEach((el) => {
+          el.classList.toggle('hidden', !state.showGrid);
+        });
+
+        // Static .exe & navbar always show yellow diamond baseline (P1 caution)
+        const staticPal = PALETTES[0];
+        mount('static-exp-16', svgNode(sc, staticPal, 'caution', 16));
+        mount('static-exp-32', svgNode(sc, staticPal, 'caution', 32));
+        mount('static-exp-48', svgNode(sc, staticPal, 'caution', 48));
+        mount('static-exp-64', svgNode(sc, staticPal, 'caution', 64));
+        mount('static-nav-22', svgNode(sc, staticPal, 'caution', 22));
+      }
+
+      function syncFavicon() {
+        const sc = SCALES[state.scaleId];
+        const pal = getPal(state.paletteId);
+        const svg = makeSvgString(sc, pal, state.liveState, state.diaFrame, 64);
+        document.getElementById('live-favicon').href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      }
+
+      function renderAll() {
+        document.body.className = `backdrop-${state.backdrop}`;
+        renderPaletteCards();
+        renderRatioTable();
+        renderLiveTaskbars();
+        renderLoupesAndStatic();
+        syncFavicon();
+      }
+
+      function setSegActive(id, val) {
+        document.querySelectorAll(`#${id} button`).forEach((b) => {
+          b.classList.toggle('active', b.dataset.val === val);
+        });
+      }
+
+      function wireSeg(id, handler) {
+        const el = document.getElementById(id);
+        el.querySelectorAll('button').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            setSegActive(id, btn.dataset.val);
+            handler(btn.dataset.val);
+            renderAll();
+          });
+        });
+      }
+
+      wireSeg('ctrl-scale', (v) => { state.scaleId = v; });
+      wireSeg('ctrl-frame', (v) => { state.diaFrame = v; });
+      wireSeg('ctrl-backdrop', (v) => { state.backdrop = v; });
+      wireSeg('ctrl-state', (v) => {
+        state.liveState = v;
+        if (state.cycleTimer) stopCycle();
+      });
+
+      function stopCycle() {
+        clearInterval(state.cycleTimer);
+        state.cycleTimer = null;
+        const btn = document.getElementById('btn-cycle');
+        btn.classList.remove('active');
+        btn.textContent = '▶ 轮播三态';
+      }
+
+      document.getElementById('btn-cycle').addEventListener('click', () => {
+        if (state.cycleTimer) {
+          stopCycle();
+          return;
+        }
+        const btn = document.getElementById('btn-cycle');
+        btn.classList.add('active');
+        btn.textContent = '⏸ 停止轮播';
+        state.cycleTimer = setInterval(() => {
+          const nextIdx = (STATE_KEYS.indexOf(state.liveState) + 1) % STATE_KEYS.length;
+          state.liveState = STATE_KEYS[nextIdx];
+          setSegActive('ctrl-state', state.liveState);
+          renderLiveTaskbars();
+          syncFavicon();
+        }, 1600);
+      });
+
+      document.getElementById('btn-toggle-grid').addEventListener('click', (e) => {
+        state.showGrid = !state.showGrid;
+        e.currentTarget.classList.toggle('active', state.showGrid);
+        e.currentTarget.textContent = `网格线: ${state.showGrid ? '开' : '关'}`;
+        renderLoupesAndStatic();
+      });
+
+      document.getElementById('btn-sync-favicon').addEventListener('click', () => {
+        syncFavicon();
+        const btn = document.getElementById('btn-sync-favicon');
+        const old = btn.textContent;
+        btn.textContent = `已同步 ${state.scaleId}·${state.paletteId}·${state.liveState}`;
+        setTimeout(() => { btn.textContent = old; }, 1400);
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

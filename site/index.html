@@ -14,7 +14,7 @@
   <header class="site-nav">
     <div class="nav-inner">
       <a class="nav-brand" href="#top" aria-label="PATS 首页">
-        <span class="nav-brand-bar" aria-hidden="true"></span>
+        <img class="nav-brand-icon" src="./favicon.svg" alt="" width="22" height="22" aria-hidden="true" />
         <span class="nav-brand-code">PATS // NOTIF</span>
         <span class="nav-brand-ver">v0.2.0</span>
       </a>
@@ -539,8 +539,8 @@ cargo build --release
           <button type="button" class="ak-btn-chamfer" id="btn-mark-all-read">
             <span class="ak-btn-chamfer-inner"><span>全部已读</span></span>
           </button>
-          <button type="button" class="ak-btn-chamfer push-end" id="btn-clear-all">
-            <span class="ak-btn-chamfer-inner"><span>清空</span></span>
+          <button type="button" class="ak-btn-chamfer push-end" id="btn-clear-all" title="仅清空已读通知，保留未读">
+            <span class="ak-btn-chamfer-inner"><span>清空已读</span></span>
           </button>
         </div>
 

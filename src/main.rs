@@ -336,7 +336,10 @@ fn main() {
     if history.upgrade_legacy_items() {
         model::save_history(&history);
     }
-    let shared = Arc::new(Mutex::new(wpn::SharedState { history }));
+    let shared = Arc::new(Mutex::new(wpn::SharedState {
+        history,
+        silent_keys: std::collections::HashSet::new(),
+    }));
     let force_refresh = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::new(AtomicBool::new(false));
 

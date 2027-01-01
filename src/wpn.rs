@@ -1,7 +1,8 @@
 use crate::model::{
-    classify_notification, parse_toast_xml, save_history, HistoryStore, NotifItem, NotifKind,
+    classify_notification, parse_toast_xml, save_history, HistoryStore, ManualUnreadInput,
+    NotifItem, NotifKind,
 };
-use crate::transcript::TranscriptResolver;
+use crate::transcript::{AnnotationUnreadScanner, TranscriptResolver};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
@@ -35,6 +36,7 @@ const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x7;
 
 pub struct SharedState {
     pub history: HistoryStore,
+    pub silent_keys: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,13 +146,17 @@ fn enrich_item(resolver: &mut TranscriptResolver, item: &mut NotifItem, check_re
                     item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
                 }
             }
-            NotifKind::Other => {}
+            NotifKind::ManualUnread | NotifKind::Other => {}
         }
     }
     if check_read {
         if let Some(cid) = item.conversation_id.as_deref() {
-            if let Some(view_secs) = resolver.read_last_user_view_secs(cid) {
-                if view_secs >= item.arrival_unix_secs {
+            if let Some(meta) = resolver.read_annotation_meta(cid) {
+                if !meta.marked_as_unread
+                    && meta
+                        .last_user_view_secs
+                        .is_some_and(|v| v >= item.arrival_unix_secs)
+                {
                     item.read = true;
                 }
             }
@@ -380,18 +386,21 @@ pub fn spawn_watcher(
             // Phase 2: immediate post-notify backfill for freshly arrived Finished toasts.
             if !deferred_finished_keys.is_empty() {
                 let mut backfilled: Vec<(String, String)> = Vec::new();
-                let mut view_times: HashMap<String, i64> = HashMap::new();
+                let mut ann_states: HashMap<String, (Option<i64>, bool)> = HashMap::new();
                 for (key, title, arrival) in deferred_finished_keys {
                     if let Some(cid) = resolver.resolve_finished_conversation_id(&title, arrival) {
-                        if !view_times.contains_key(&cid) {
-                            if let Some(vs) = resolver.read_last_user_view_secs(&cid) {
-                                view_times.insert(cid.clone(), vs);
+                        if !ann_states.contains_key(&cid) {
+                            if let Some(meta) = resolver.read_annotation_meta(&cid) {
+                                ann_states.insert(
+                                    cid.clone(),
+                                    (meta.last_user_view_secs, meta.marked_as_unread),
+                                );
                             }
                         }
                         backfilled.push((key, cid));
                     }
                 }
-                if !backfilled.is_empty() || !view_times.is_empty() {
+                if !backfilled.is_empty() || !ann_states.is_empty() {
                     let updated = {
                         if let Ok(mut guard) = shared.lock() {
                             let mut c = false;
@@ -402,7 +411,7 @@ pub fn spawn_watcher(
                             }
                             if guard
                                 .history
-                                .sync_read_from_view_times(|id| view_times.get(id).copied())
+                                .sync_read_from_annotations(|id| ann_states.get(id).copied())
                             {
                                 c = true;
                             }
@@ -498,9 +507,12 @@ pub fn spawn_watcher(
 
 fn sync_annotations_once(
     shared: &Arc<Mutex<SharedState>>,
+    unread_scanner: &mut AnnotationUnreadScanner,
     is_initial: bool,
     retry_counts: &mut HashMap<String, u8>,
 ) -> bool {
+    let scan = unread_scanner.scan();
+
     struct SyncSnap {
         key: String,
         kind: NotifKind,
@@ -535,14 +547,14 @@ fn sync_annotations_once(
     let alive_keys: HashSet<&str> = snaps.iter().map(|s| s.key.as_str()).collect();
     retry_counts.retain(|k, _| alive_keys.contains(k.as_str()));
 
-    if snaps.is_empty() {
-        return false;
-    }
-
     let now_secs = chrono::Utc::now().timestamp();
     let mut resolver = TranscriptResolver::new();
     let mut backfilled: Vec<(String, String, Option<String>)> = Vec::new();
-    let mut view_times: HashMap<String, i64> = HashMap::new();
+    let mut ann_states: HashMap<String, (Option<i64>, bool)> = scan
+        .meta_by_id
+        .iter()
+        .map(|(cid, meta)| (cid.clone(), (meta.last_user_view_secs, meta.marked_as_unread)))
+        .collect();
 
     for snap in snaps {
         let mut conv_id = snap.conversation_id;
@@ -606,23 +618,33 @@ fn sync_annotations_once(
                         backfilled.push((snap.key, m.conversation_id, Some(m.hint)));
                     }
                 }
+                NotifKind::ManualUnread => {}
             }
         }
 
         if !snap.read {
             if let Some(cid) = conv_id {
-                if !view_times.contains_key(&cid) {
-                    if let Some(vs) = resolver.read_last_user_view_secs(&cid) {
-                        view_times.insert(cid, vs);
+                if !ann_states.contains_key(&cid) {
+                    if let Some(meta) = resolver.read_annotation_meta(&cid) {
+                        ann_states.insert(cid, (meta.last_user_view_secs, meta.marked_as_unread));
                     }
                 }
             }
         }
     }
 
-    if backfilled.is_empty() && view_times.is_empty() {
-        return false;
-    }
+    let manual_inputs: Vec<ManualUnreadInput> = scan
+        .active_unread
+        .into_iter()
+        .map(|s| ManualUnreadInput {
+            conv_id: s.conv_id,
+            title: s.title,
+            mtime_secs: s.mtime_secs,
+            mtime_filetime: s.mtime_filetime,
+            last_user_view_secs: s.last_user_view_secs,
+            is_fresh_transition: s.is_fresh_transition,
+        })
+        .collect();
 
     let changed = {
         let Ok(mut guard) = shared.lock() else {
@@ -634,9 +656,21 @@ fn sync_annotations_once(
                 c = true;
             }
         }
+        let manual_res = guard.history.sync_manual_unread(
+            &manual_inputs,
+            &scan.active_unread_ids,
+            is_initial,
+            now_secs,
+        );
+        if !manual_res.silent_keys.is_empty() {
+            guard.silent_keys.extend(manual_res.silent_keys);
+        }
+        if manual_res.changed {
+            c = true;
+        }
         if guard
             .history
-            .sync_read_from_view_times(|id| view_times.get(id).copied())
+            .sync_read_from_annotations(|id| ann_states.get(id).copied())
         {
             c = true;
         }
@@ -652,9 +686,10 @@ pub fn spawn_annotation_watcher(
 ) {
     thread::spawn(move || {
         let mut retry_counts: HashMap<String, u8> = HashMap::new();
+        let mut unread_scanner = AnnotationUnreadScanner::new();
 
-        // Initial one-time backfill + read sync for unread items loaded from history.json.
-        if sync_annotations_once(&shared, true, &mut retry_counts) {
+        // Initial one-time backfill + manual-unread silent sync + read sync on startup.
+        if sync_annotations_once(&shared, &mut unread_scanner, true, &mut retry_counts) {
             unsafe {
                 let _ = PostMessageW(
                     HWND(hwnd_raw as *mut _),
@@ -692,7 +727,7 @@ pub fn spawn_annotation_watcher(
                     }
                     thread::sleep(Duration::from_millis(ANN_DEBOUNCE_MS));
                 }
-                if sync_annotations_once(&shared, false, &mut retry_counts) {
+                if sync_annotations_once(&shared, &mut unread_scanner, false, &mut retry_counts) {
                     unsafe {
                         let _ = PostMessageW(
                             HWND(hwnd_raw as *mut _),
@@ -708,7 +743,7 @@ pub fn spawn_annotation_watcher(
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
-                if sync_annotations_once(&shared, false, &mut retry_counts) {
+                if sync_annotations_once(&shared, &mut unread_scanner, false, &mut retry_counts) {
                     unsafe {
                         let _ = PostMessageW(
                             HWND(hwnd_raw as *mut _),
