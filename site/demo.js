@@ -50,9 +50,9 @@
       {
         id: 'n-2',
         convId: '4b9d72a1',
-        kind: 'finished',
-        title: 'UI Redesign And Animation Concepts',
-        body: '会话已完成，点击直达对应对话',
+        kind: 'question',
+        title: '待回答 · 通知栏交互与提交确认',
+        body: '工作区除本次改动外还有文档更新未提交，希望合并提交还是拆分为独立提交？',
         isCmd: false,
         time: '2分钟前',
         read: false,
@@ -99,6 +99,20 @@
         title: '请求授权 · GitHub Pages 静态资源校验',
         body: 'node --check site/demo.js',
         isCmd: true,
+      },
+    ],
+    question: [
+      {
+        convId: 'c90f1504',
+        title: '待回答 · 通知栏交互与提交确认',
+        body: '工作区除本次改动外还有文档更新未提交，希望合并提交还是拆分为独立提交？',
+        isCmd: false,
+      },
+      {
+        convId: '4e18b27a',
+        title: '待回答 · 拖曳吸附样式偏好',
+        body: '是否保留默认的真态换向舱，并同步更新在线交互演示？',
+        isCmd: false,
       },
     ],
     finished: [
@@ -254,6 +268,7 @@
     miniBeacon: document.getElementById('mini-beacon'),
 
     btnSimApproval: document.getElementById('btn-sim-approval'),
+    btnSimQuestion: document.getElementById('btn-sim-question'),
     btnSimFinished: document.getElementById('btn-sim-finished'),
     btnAutoDemo: document.getElementById('btn-auto-demo'),
     btnBgToggle: document.getElementById('btn-bg-toggle'),
@@ -286,6 +301,8 @@
 
     items: createInitialItems(),
     peekItemId: 'n-1',
+    peekTempOffset: null,
+    peekDblClickGuard: null,
     autoJump: true,
     peekAutoHide: true,
     peekHoverHold: false,
@@ -304,7 +321,9 @@
     // Drag state
     pointerDown: false,
     dragging: false,
-    downSource: null, // 'standby' | 'silent' | null
+    dragFromExpanded: false,
+    suppressDragClickUntil: 0,
+    downSource: null, // 'standby' | 'silent' | 'expanded' | null
     pointerId: null,
     downClientX: 0,
     downClientY: 0,
@@ -398,18 +417,49 @@
     return state.items.filter((i) => !i.read);
   }
 
+  function isCautionKind(kind) {
+    return kind === 'approval' || kind === 'question';
+  }
+
   function hasUnreadApproval() {
     return state.items.some((i) => !i.read && i.kind === 'approval');
+  }
+
+  function hasUnreadQuestion() {
+    return state.items.some((i) => !i.read && i.kind === 'question');
+  }
+
+  function hasUnreadCaution() {
+    return state.items.some((i) => !i.read && isCautionKind(i.kind));
+  }
+
+  function standbyCautionLabel() {
+    const hasAppr = hasUnreadApproval();
+    const hasQ = hasUnreadQuestion();
+    if (hasAppr && !hasQ) return 'CAUTION // 待审批';
+    if (!hasAppr && hasQ) return 'CAUTION // 待回答';
+    return 'CAUTION // 待处理';
+  }
+
+  function kindBadgeLabel(item) {
+    if (item.read) {
+      if (item.kind === 'approval') return 'READ // 待审批';
+      if (item.kind === 'question') return 'READ // 待回答';
+      return 'READ // 已完成';
+    }
+    if (item.kind === 'approval') return 'CAUTION // 待审批';
+    if (item.kind === 'question') return 'CAUTION // 待回答';
+    return 'RI // 已完成';
   }
 
   function getShellTone() {
     if (state.view === 'peek') {
       const p = state.items.find((i) => i.id === state.peekItemId);
-      if (p) return p.kind === 'approval' ? 'caution' : 'unread';
+      if (p) return isCautionKind(p.kind) ? 'caution' : 'unread';
     }
     const u = unreadItems();
     if (u.length === 0) return 'standby';
-    return hasUnreadApproval() ? 'caution' : 'unread';
+    return hasUnreadCaution() ? 'caution' : 'unread';
   }
 
   function hazardClassForTone(tone) {
@@ -490,9 +540,10 @@
 
   function showJumpBanner(item) {
     if (!item) return;
-    const tier = item.kind === 'approval' ? 'UIA TIER 1' : 'UIA TIER 1.5';
+    const isCaution = isCautionKind(item.kind);
+    const tier = isCaution ? 'UIA TIER 1' : 'UIA TIER 1.5';
     el.jumpBannerTag.textContent = tier;
-    el.jumpBannerText.textContent = `DIRECT → /c/${item.convId} · 已滚底 · ${item.kind === 'approval' ? '34ms' : '52ms'}`;
+    el.jumpBannerText.textContent = `DIRECT → /c/${item.convId} · 已滚底 · ${isCaution ? '34ms' : '52ms'}`;
     el.jumpBanner.classList.add('show');
     clearTimeout(state.jumpBannerTimer);
     state.jumpBannerTimer = window.setTimeout(() => {
@@ -539,8 +590,11 @@
     const maxAnchor = getMaxOffset(state.dock, 'standby');
     state.offset = clampNum(state.offset, 0, maxAnchor);
     const maxForView = isHoriz(state.dock) ? Math.max(0, WORK.workW - w) : Math.max(0, WORK.workH - h);
-    const visualOffset = clampNum(state.offset, 0, maxForView);
-    const clamped = Math.abs(visualOffset - state.offset) > 1 && (state.view === 'expanded' || state.view === 'peek');
+    const baseOff = (state.view === 'peek' && state.peekTempOffset !== null && !isHoriz(state.dock))
+      ? state.peekTempOffset
+      : state.offset;
+    const visualOffset = clampNum(baseOff, 0, maxForView);
+    const clamped = Math.abs(visualOffset - state.offset) > 1 && state.view === 'expanded';
 
     el.shell.style.width = `${w}px`;
     el.shell.style.height = `${h}px`;
@@ -596,16 +650,14 @@
     state.items.forEach((item, idx) => {
       const card = document.createElement('article');
       card.className = 'notif-card'
-        + (item.kind === 'approval' ? ' is-approval' : '')
+        + (isCautionKind(item.kind) ? ' is-approval' : '')
         + (item.read ? ' is-read' : '');
       card.style.animationDelay = `${Math.min(idx, 5) * 40}ms`;
 
       const top = document.createElement('div');
       top.className = 'nc-top';
       const badge = document.createElement('span');
-      badge.textContent = item.read
-        ? (item.kind === 'approval' ? 'READ // 已处理' : 'READ // 已完成')
-        : (item.kind === 'approval' ? 'CAUTION // 待审批' : 'RI // 已完成');
+      badge.textContent = kindBadgeLabel(item);
       const time = document.createElement('span');
       time.className = 'nc-time';
       time.textContent = item.time;
@@ -679,7 +731,7 @@
     el.sbVCount.textContent = countStr;
     el.sbHCount.textContent = countStr;
     el.sbVCode.textContent = tone === 'caution' ? 'CAU' : (tone === 'unread' ? 'NEW' : 'RDY');
-    el.sbHLabel.textContent = tone === 'caution' ? 'CAUTION // 待审批' : (tone === 'unread' ? 'RI // 有新完成' : 'STANDBY // 待机');
+    el.sbHLabel.textContent = tone === 'caution' ? standbyCautionLabel() : (tone === 'unread' ? 'RI // 有新完成' : 'STANDBY // 待机');
     el.sbVChev.textContent = CHEV_OPEN[state.dock];
     el.sbHChev.textContent = CHEV_OPEN[state.dock];
     setHazard(el.sbVHz, tone);
@@ -688,7 +740,9 @@
     // Peek
     const pItem = state.items.find((i) => i.id === state.peekItemId) || state.items[0];
     if (pItem) {
-      el.peekCode.textContent = pItem.kind === 'approval' ? 'CAUTION // 待审批' : 'RI // 已完成';
+      el.peekCode.textContent = pItem.kind === 'approval'
+        ? 'CAUTION // 待审批'
+        : (pItem.kind === 'question' ? 'CAUTION // 待回答' : 'RI // 已完成');
       el.peekTime.textContent = pItem.time;
       el.peekTitle.textContent = pItem.title;
       el.peekText.textContent = pItem.body;
@@ -790,6 +844,10 @@
     const prev = state.view;
     if (prev === nextView) return;
     cancelSilentDwell();
+    if (nextView !== 'peek') {
+      state.peekTempOffset = null;
+      state.peekDblClickGuard = null;
+    }
     state.view = nextView;
     if (nextView === 'peek') {
       state.peekRemainingMs = PEEK_DURATION_MS;
@@ -1188,6 +1246,9 @@
 
   function finishDrag(commit) {
     if (!state.dragging) return;
+    const restoreExpanded = state.dragFromExpanded;
+    state.dragFromExpanded = false;
+    state.suppressDragClickUntil = performance.now() + 80;
     if (commit) {
       state.dock = state.targetDock;
       state.offset = state.targetOffset;
@@ -1205,11 +1266,20 @@
     state.phase = 'idle';
     document.body.classList.remove('is-dragging-cursor');
     hideAllDragOverlays();
-    renderAll();
-    if (commit) {
-      restartClass(el.calibReticles, 'play-lock');
+    if (restoreExpanded) {
+      state.view = 'expanded';
     }
-    scheduleSilentReturnIfIdle();
+    renderAll();
+    if (restoreExpanded) {
+      if (commit) {
+        playShutterSweep('open', 'expanded');
+      }
+    } else {
+      if (commit) {
+        restartClass(el.calibReticles, 'play-lock');
+      }
+      scheduleSilentReturnIfIdle();
+    }
   }
 
   /* =====================================================================
@@ -1371,26 +1441,100 @@
     state.targetDock = state.dock;
     state.targetOffset = state.offset;
     const sz = state.view === 'silent' ? DIMS[state.dock].silent : DIMS[state.dock].standby;
-    state.grabAlongOffset = clampNum((isHoriz(state.dock) ? mx : my) - state.offset, 0, isHoriz(state.dock) ? sz.w : sz.h);
+    if (source === 'expanded') {
+      state.grabAlongOffset = (isHoriz(state.dock) ? sz.w : sz.h) * 0.5;
+    } else {
+      state.grabAlongOffset = clampNum((isHoriz(state.dock) ? mx : my) - state.offset, 0, isHoriz(state.dock) ? sz.w : sz.h);
+    }
   }
 
   el.standbyView.addEventListener('pointerdown', (e) => beginDragPointer(e, 'standby'));
   el.silentView.addEventListener('pointerdown', (e) => beginDragPointer(e, 'silent'));
+  el.expHeader.addEventListener('pointerdown', (e) => beginDragPointer(e, 'expanded'));
+
+  function computeAlignedPeekOffset(clickY) {
+    if (isHoriz(state.dock)) return null;
+    const peekH = measurePeekHeight();
+    const maxTop = Math.max(0, WORK.workH - peekH);
+    const defaultTop = clampNum(state.offset, 0, maxTop);
+    const bodyTopRel = 32;
+    const bodyBotRel = Math.max(bodyTopRel + 16, peekH - 34);
+    const margin = clampNum((bodyBotRel - bodyTopRel) * 0.2, 4, 10);
+    const relClick = clickY - defaultTop;
+    if (relClick >= bodyTopRel + margin && relClick <= bodyBotRel - margin) {
+      return null;
+    }
+    const target = clampNum(clickY - (bodyTopRel + bodyBotRel) * 0.5, 0, maxTop);
+    return Math.abs(target - defaultTop) < 1 ? null : Math.round(target);
+  }
+
+  function isPeekDblClickGuardActive(clientX, clientY) {
+    const g = state.peekDblClickGuard;
+    if (!g || state.view !== 'peek') return false;
+    if (performance.now() - g.at > 500) {
+      state.peekDblClickGuard = null;
+      return false;
+    }
+    if (Math.hypot(clientX - g.x, clientY - g.y) > 6) {
+      state.peekDblClickGuard = null;
+      return false;
+    }
+    return true;
+  }
+
+  function performPeekJump() {
+    const item = state.items.find((i) => i.id === state.peekItemId);
+    if (item) {
+      if (state.autoJump) showJumpBanner(item);
+      item.read = true;
+    }
+    state.peekDblClickGuard = null;
+    renderAll();
+    setView(unreadItems().length > 0 ? 'standby' : 'silent');
+  }
+
+  function openSingleUnreadPeek(item, clientX, clientY) {
+    state.peekItemId = item.id;
+    const { my } = clientToWorkCoords(clientX, clientY);
+    state.peekTempOffset = computeAlignedPeekOffset(my);
+    setView('peek');
+    state.peekDblClickGuard = { at: performance.now(), x: clientX, y: clientY };
+  }
 
   el.standbyView.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       stopAutoDemo();
-      setView('expanded');
+      const unread = unreadItems();
+      if (unread.length === 1) {
+        state.peekItemId = unread[0].id;
+        state.peekTempOffset = null;
+        state.peekDblClickGuard = null;
+        setView('peek');
+      } else {
+        setView('expanded');
+      }
     }
   });
 
   window.addEventListener('pointermove', (e) => {
+    if (state.peekDblClickGuard) {
+      isPeekDblClickGuardActive(e.clientX, e.clientY);
+    }
     if (!state.pointerDown || e.pointerId !== state.pointerId) return;
     const dist = Math.hypot(e.clientX - state.downClientX, e.clientY - state.downClientY);
     if (!state.dragging && dist >= DRAG_THRESHOLD_PX) {
       state.dragging = true;
       state.phase = 'rail';
+      state.peekTempOffset = null;
+      state.peekDblClickGuard = null;
+      if (state.downSource === 'expanded') {
+        state.dragFromExpanded = true;
+        state.view = 'standby';
+        phys.x = e.clientX;
+        phys.y = e.clientY;
+        renderAll();
+      }
       document.body.classList.add('is-dragging-cursor');
       try { el.shell.setPointerCapture(e.pointerId); } catch (_) {}
     }
@@ -1410,7 +1554,12 @@
       state.downSource = null;
       document.body.classList.remove('is-dragging-cursor');
       if (src === 'standby') {
-        setView('expanded');
+        const unread = unreadItems();
+        if (unread.length === 1) {
+          openSingleUnreadPeek(unread[0], e.clientX, e.clientY);
+        } else {
+          setView('expanded');
+        }
       } else if (src === 'silent') {
         setView('standby');
       }
@@ -1466,6 +1615,16 @@
     scheduleSilentReturnIfIdle();
   });
 
+  // Capture-phase double-click guard inside Peek so rapid in-place second click always jumps
+  el.shell.addEventListener('click', (e) => {
+    if (isPeekDblClickGuardActive(e.clientX, e.clientY)) {
+      e.preventDefault();
+      e.stopPropagation();
+      stopAutoDemo();
+      performPeekJump();
+    }
+  }, true);
+
   // Peek interactions
   el.peekCloseBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1474,13 +1633,7 @@
   });
   el.peekBody.addEventListener('click', () => {
     stopAutoDemo();
-    const item = state.items.find((i) => i.id === state.peekItemId);
-    if (item) {
-      if (state.autoJump) showJumpBanner(item);
-      item.read = true;
-    }
-    renderAll();
-    setView(unreadItems().length > 0 ? 'standby' : 'silent');
+    performPeekJump();
   });
   el.peekReadBtn.addEventListener('click', () => {
     stopAutoDemo();
@@ -1495,6 +1648,7 @@
 
   // Expanded header & toolbar
   el.expHeader.addEventListener('click', () => {
+    if (performance.now() < state.suppressDragClickUntil) return;
     stopAutoDemo();
     setView('standby');
   });
@@ -1526,6 +1680,7 @@
 
   // Click anywhere outside shell in desktop to collapse Expanded
   WORK.workEl.addEventListener('click', (e) => {
+    if (performance.now() < state.suppressDragClickUntil) return;
     if (!el.shell.contains(e.target) && state.view === 'expanded') {
       setView('standby');
     }
@@ -1536,6 +1691,12 @@
     stopAutoDemo();
     injectNotification('approval');
   });
+  if (el.btnSimQuestion) {
+    el.btnSimQuestion.addEventListener('click', () => {
+      stopAutoDemo();
+      injectNotification('question');
+    });
+  }
   el.btnSimFinished.addEventListener('click', () => {
     stopAutoDemo();
     injectNotification('finished');

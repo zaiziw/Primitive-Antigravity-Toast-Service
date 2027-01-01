@@ -15,8 +15,15 @@ const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NotifKind {
     Approval,
+    Question,
     Finished,
     Other,
+}
+
+impl NotifKind {
+    pub fn is_action_required(self) -> bool {
+        matches!(self, NotifKind::Approval | NotifKind::Question)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +61,17 @@ impl NotifItem {
             && (self.title == "请求授权" || self.title.starts_with("请求授权 · "))
         {
             let next_title = format!("请求授权 · {trimmed}");
+            if self.title != next_title {
+                self.title = next_title;
+                return true;
+            }
+        } else if self.kind == NotifKind::Question
+            && (self.title == "智能体提问"
+                || self.title == "待回答"
+                || self.title.starts_with("待回答 · ")
+                || is_question_title(&self.title))
+        {
+            let next_title = format!("待回答 · {trimmed}");
             if self.title != next_title {
                 self.title = next_title;
                 return true;
@@ -328,6 +346,30 @@ impl HistoryStore {
         false
     }
 
+    pub fn upgrade_legacy_items(&mut self) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.is_antigravity()
+                && item.kind == NotifKind::Other
+                && is_question_title(&item.title)
+            {
+                item.kind = NotifKind::Question;
+                item.badge = "待回答".to_string();
+                item.title = match item
+                    .conversation_hint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(h) => format!("待回答 · {h}"),
+                    None => "智能体提问".to_string(),
+                };
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn sync_read_from_view_times<F>(&mut self, lookup_view_secs: F) -> bool
     where
         F: Fn(&str) -> Option<i64>,
@@ -557,6 +599,22 @@ fn short_app_name(app_id: &str) -> String {
     }
 }
 
+pub fn is_question_title(first: &str) -> bool {
+    let lower = first.to_ascii_lowercase();
+    first.contains("问题需要您回答")
+        || first.contains("需要您回答")
+        || first.contains("智能体提问")
+        || first.contains("向您提问")
+        || lower.contains("has a question")
+        || lower.contains("has questions")
+        || lower.contains("multiple questions")
+        || lower.contains("question for you")
+        || lower.contains("questions for you")
+        || lower.contains("needs your input")
+        || lower.contains("needs your answer")
+        || lower.contains("waiting for your answer")
+}
+
 pub fn filetime_to_unix_secs(ft: i64) -> i64 {
     if ft <= FILETIME_UNIX_EPOCH {
         0
@@ -603,6 +661,29 @@ pub fn classify_notification(
                 kind: NotifKind::Approval,
                 badge: "待审批".to_string(),
                 title: "请求授权".to_string(),
+                body,
+                conversation_hint: None,
+                arrival_unix_secs,
+                arrival_filetime,
+                read: false,
+                conversation_id: None,
+                manual_unread_floor: 0,
+            };
+        }
+
+        if is_question_title(first) {
+            let raw_body = if texts.len() > 1 {
+                texts[1..].join("\n")
+            } else {
+                first.to_string()
+            };
+            let body = collapse_whitespace(&raw_body);
+            return NotifItem {
+                key,
+                app_id: app_id.to_string(),
+                kind: NotifKind::Question,
+                badge: "待回答".to_string(),
+                title: "智能体提问".to_string(),
                 body,
                 conversation_hint: None,
                 arrival_unix_secs,
@@ -1037,5 +1118,116 @@ mod tests {
             assert_eq!(edge.open_chevron(), open_c);
             assert_eq!(edge.close_chevron(), close_c);
         }
+    }
+
+    #[test]
+    fn parse_question_toast_zh_and_en() {
+        let cases = [
+            (
+                vec![
+                    "智能体有多个问题需要您回答：".into(),
+                    "工作区还有未提交改动，希望如何提交？".into(),
+                ],
+                "工作区还有未提交改动，希望如何提交？",
+            ),
+            (
+                vec![
+                    "智能体有一个问题需要您回答：".into(),
+                    "是否保留旧配置文件？".into(),
+                ],
+                "是否保留旧配置文件？",
+            ),
+            (
+                vec![
+                    "Agent has a question for you:".into(),
+                    "Which branch should we target?".into(),
+                ],
+                "Which branch should we target?",
+            ),
+        ];
+        for (idx, (texts, expected_body)) in cases.into_iter().enumerate() {
+            let item = classify_notification(
+                "electron.app.Antigravity",
+                texts,
+                100 + idx as i64,
+                &format!("q-{idx}"),
+                134_428_668_961_150_000,
+            );
+            assert_eq!(item.kind, NotifKind::Question);
+            assert!(item.kind.is_action_required());
+            assert_eq!(item.badge, "待回答");
+            assert_eq!(item.title, "智能体提问");
+            assert_eq!(item.body, expected_body);
+            assert!(item.conversation_id.is_none());
+            assert!(item.conversation_hint.is_none());
+        }
+    }
+
+    #[test]
+    fn set_conversation_info_updates_question_item() {
+        let mut store = HistoryStore::default();
+        let q = classify_notification(
+            "electron.app.Antigravity",
+            vec![
+                "智能体有多个问题需要您回答：".into(),
+                "希望如何提交？".into(),
+            ],
+            1,
+            "k-q",
+            FILETIME_UNIX_EPOCH + 100 * 10_000_000,
+        );
+        assert_eq!(q.title, "智能体提问");
+        assert!(store.merge_fetched(vec![q]));
+
+        assert!(store.set_conversation_info(
+            "electron.app.Antigravity:k-q",
+            Some("cid-q".into()),
+            Some("Peak弹窗关闭与已读状态".into()),
+        ));
+        assert_eq!(store.items[0].conversation_id.as_deref(), Some("cid-q"));
+        assert_eq!(
+            store.items[0].conversation_hint.as_deref(),
+            Some("Peak弹窗关闭与已读状态")
+        );
+        assert_eq!(store.items[0].title, "待回答 · Peak弹窗关闭与已读状态");
+        assert!(!store.set_conversation_info(
+            "electron.app.Antigravity:k-q",
+            Some("cid-q".into()),
+            Some("Peak弹窗关闭与已读状态".into()),
+        ));
+    }
+
+    #[test]
+    fn upgrade_legacy_question_item() {
+        let mut store = HistoryStore {
+            items: vec![NotifItem {
+                key: "electron.app.Antigravity:legacy-q".into(),
+                app_id: "electron.app.Antigravity".into(),
+                kind: NotifKind::Other,
+                badge: "反重力".into(),
+                title: "智能体有多个问题需要您回答：".into(),
+                body: "工作区除本次改动外还有未提交文件，希望如何提交？".into(),
+                conversation_hint: None,
+                arrival_unix_secs: 100,
+                arrival_filetime: FILETIME_UNIX_EPOCH + 100 * 10_000_000,
+                read: true,
+                conversation_id: None,
+                manual_unread_floor: 0,
+            }],
+            dismissed_keys: Vec::new(),
+        };
+
+        assert!(store.upgrade_legacy_items());
+        assert_eq!(store.items[0].kind, NotifKind::Question);
+        assert_eq!(store.items[0].badge, "待回答");
+        assert_eq!(store.items[0].title, "智能体提问");
+        assert!(!store.upgrade_legacy_items());
+
+        assert!(store.set_conversation_info(
+            "electron.app.Antigravity:legacy-q",
+            Some("c90f1504".into()),
+            Some("Peak弹窗关闭与已读状态".into()),
+        ));
+        assert_eq!(store.items[0].title, "待回答 · Peak弹窗关闭与已读状态");
     }
 }

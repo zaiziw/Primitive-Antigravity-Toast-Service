@@ -1539,6 +1539,9 @@ body.is-dragging-cursor * {
   border-bottom: 1px solid var(--ak-hairline);
   cursor: pointer;
   flex-shrink: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .exp-header-rail {

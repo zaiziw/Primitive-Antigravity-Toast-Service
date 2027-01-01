@@ -15,11 +15,18 @@ param([string]$Mode = '')
 
 $script:LastPickedFinishedId = ''
 $script:LastPickedApprovalId = ''
+$script:LastPickedQuestionId = ''
 
 $MockApprovals = @(
     'cargo test --manifest-path D:\antigravity\agy-notif-bar\Cargo.toml',
     'Stop-Process -Name agy-notif-bar -Force; cargo build --release',
     'Get-ChildItem -Path docs -Filter *.html | Select-Object Name'
+)
+
+$MockQuestions = @(
+    '工作区还有未提交的文档改动，希望合并提交还是拆分为独立 commit？',
+    '是否同时更新在线演示页与测试通知脚本？',
+    '请选择默认的贴边位置与拖曳样式偏好？'
 )
 
 $MockFinished = @(
@@ -390,6 +397,68 @@ function Pick-RealApprovalCandidate {
     return $picked
 }
 
+function Pick-RealQuestionCandidate {
+    $roots = Get-AgyRoots
+    $cands = New-Object System.Collections.Generic.List[object]
+    foreach ($root in $roots) {
+        $convDir = Join-Path $root 'conversations'
+        $brainDir = Join-Path $root 'brain'
+        if (Test-Path -LiteralPath $convDir -PathType Container) {
+            foreach ($e in (Get-RecentDbIds -convDir $convDir -limit 16)) {
+                $txPath = Join-Path $brainDir "$($e.Id)\.system_generated\logs\transcript.jsonl"
+                if (-not (Test-Path -LiteralPath $txPath -PathType Leaf)) { continue }
+                $txItem = Get-Item -LiteralPath $txPath -ErrorAction SilentlyContinue
+                $txMt = if ($txItem) { ([DateTimeOffset]$txItem.LastWriteTimeUtc).ToUnixTimeSeconds() } else { 0 }
+                $bestMt = if ($txMt -gt $e.Mtime) { $txMt } else { $e.Mtime }
+                $cands.Add([pscustomobject]@{ Id = $e.Id; Mtime = [int64]$bestMt; Root = $root; TxPath = $txPath })
+            }
+        }
+    }
+    if ($cands.Count -eq 0) { return $null }
+    $top = @($cands | Sort-Object -Property Mtime -Descending | Select-Object -First 8)
+    $hits = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $top) {
+        $tail = Read-TailUtf8 -path $c.TxPath -maxBytes 65536
+        if ([string]::IsNullOrEmpty($tail)) { continue }
+        $lines = $tail -split "`r?`n"
+        $foundQ = $null
+        for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+            $line = $lines[$i].Trim()
+            if (-not $line.Contains('ask_question')) { continue }
+            try {
+                $obj = $line | ConvertFrom-Json -ErrorAction Stop
+            } catch { continue }
+            if ($null -eq $obj.tool_calls) { continue }
+            foreach ($tc in @($obj.tool_calls)) {
+                if ($tc.name -ne 'ask_question' -or $null -eq $tc.args -or $null -eq $tc.args.questions) { continue }
+                $qRaw = [string]$tc.args.questions
+                try {
+                    $qArr = $qRaw | ConvertFrom-Json -ErrorAction Stop
+                    if ($qArr -and $qArr.Count -gt 0 -and $qArr[0].question) {
+                        $foundQ = Collapse-Ws ([string]$qArr[0].question)
+                        break
+                    }
+                } catch { continue }
+            }
+            if ($foundQ) { break }
+        }
+        if ($foundQ) {
+            $meta = Read-AnnotationMeta (Join-Path $c.Root "annotations\$($c.Id).pbtxt")
+            $dispTitle = if ($meta -and $meta.Title) { $meta.Title } else { '<无标题>' }
+            $hits.Add([pscustomobject]@{ Id = $c.Id; Title = $dispTitle; Question = $foundQ })
+        }
+    }
+    if ($hits.Count -eq 0) { return $null }
+    $pool = $hits.ToArray()
+    if ($script:LastPickedQuestionId) {
+        $rotated = @($pool | Where-Object { $_.Id -ne $script:LastPickedQuestionId })
+        if ($rotated.Count -gt 0) { $pool = $rotated }
+    }
+    $picked = $pool | Get-Random
+    $script:LastPickedQuestionId = $picked.Id
+    return $picked
+}
+
 function Send-AgyToast {
     param(
         [string]$Title,
@@ -431,9 +500,24 @@ function Send-MockApproval([switch]$DryRun) {
     return (Send-AgyToast -Title '请求您授权：' -Body $body -Prefix 'sim-appr' -MetaNote '模拟假数据' -DryRun:$DryRun)
 }
 
+function Send-MockQuestion([switch]$DryRun) {
+    $body = $MockQuestions | Get-Random
+    return (Send-AgyToast -Title '智能体有多个问题需要您回答：' -Body $body -Prefix 'sim-q' -MetaNote '模拟假数据' -DryRun:$DryRun)
+}
+
 function Send-MockFinished([switch]$DryRun) {
     $body = $MockFinished | Get-Random
     return (Send-AgyToast -Title 'Antigravity' -Body $body -Prefix 'sim-fin' -MetaNote '模拟假数据' -DryRun:$DryRun)
+}
+
+function Send-RealQuestion([switch]$DryRun) {
+    $cand = Pick-RealQuestionCandidate
+    if ($null -eq $cand) {
+        Write-Host '[回退模拟] 未在近期 transcript.jsonl 中找到可用提问记录，改发模拟通知' -ForegroundColor DarkYellow
+        return (Send-MockQuestion -DryRun:$DryRun)
+    }
+    $shortId = if ($cand.Id.Length -gt 8) { $cand.Id.Substring(0, 8) } else { $cand.Id }
+    return (Send-AgyToast -Title '智能体有多个问题需要您回答：' -Body $cand.Question -Prefix 'sim-real-q' -MetaNote "目标id=$shortId ($($cand.Title))" -DryRun:$DryRun)
 }
 
 function Send-RealFinished([switch]$DryRun) {
@@ -460,7 +544,7 @@ function Send-RealBatch {
     $ok = $true
     $ok = (Send-RealFinished) -and $ok
     Start-Sleep -Milliseconds 700
-    $ok = (Send-RealFinished) -and $ok
+    $ok = (Send-RealQuestion) -and $ok
     Start-Sleep -Milliseconds 700
     $ok = (Send-RealApproval) -and $ok
     return $ok
@@ -471,13 +555,17 @@ switch ($Mode.ToLowerInvariant()) {
     'real-finished' { if (Send-RealFinished) { exit 0 } else { exit 1 } }
     'approval'      { if (Send-RealApproval) { exit 0 } else { exit 1 } }
     'real-approval' { if (Send-RealApproval) { exit 0 } else { exit 1 } }
+    'question'      { if (Send-RealQuestion) { exit 0 } else { exit 1 } }
+    'real-question' { if (Send-RealQuestion) { exit 0 } else { exit 1 } }
     'batch'         { if (Send-RealBatch)    { exit 0 } else { exit 1 } }
     'real-batch'    { if (Send-RealBatch)    { exit 0 } else { exit 1 } }
     'mock-approval' { if (Send-MockApproval) { exit 0 } else { exit 1 } }
+    'mock-question' { if (Send-MockQuestion) { exit 0 } else { exit 1 } }
     'mock-finished' { if (Send-MockFinished) { exit 0 } else { exit 1 } }
     'dryrun' {
         [void](Send-RealFinished -DryRun)
         [void](Send-RealApproval -DryRun)
+        [void](Send-RealQuestion -DryRun)
         exit 0
     }
 }
@@ -489,19 +577,23 @@ while ($true) {
     Write-Host '================================================' -ForegroundColor Yellow
     Write-Host '  [1] 发送 1 条 真实已完成（自动选会话，测跳转）'
     Write-Host '  [2] 发送 1 条 真实待审批（自动抽命令，测反查+跳转）'
-    Write-Host '  [3] 连发 3 条 真实混合（2 完成 + 1 待审批）'
+    Write-Host '  [3] 连发 3 条 真实混合（1 完成 + 1 提问 + 1 待审批）'
     Write-Host '  [4] 发送 1 条 模拟待审批（假数据，仅测 UI/动效）'
     Write-Host '  [5] 发送 1 条 模拟已完成（假数据，仅测 UI/动效）'
+    Write-Host '  [6] 发送 1 条 真实提问（自动抽 ask_question，测反查+跳转）'
+    Write-Host '  [7] 发送 1 条 模拟提问（假数据，仅测 UI/动效）'
     Write-Host '  [0] 退出'
     Write-Host ''
-    $choice = Read-Host '请选择 [1/2/3/4/5/0]'
+    $choice = Read-Host '请选择 [1/2/3/4/5/6/7/0]'
     switch ($choice.Trim()) {
         '1' { [void](Send-RealFinished) }
         '2' { [void](Send-RealApproval) }
         '3' { [void](Send-RealBatch) }
         '4' { [void](Send-MockApproval) }
         '5' { [void](Send-MockFinished) }
+        '6' { [void](Send-RealQuestion) }
+        '7' { [void](Send-MockQuestion) }
         '0' { exit 0 }
-        default { Write-Host '无效选项，请输入 1 / 2 / 3 / 4 / 5 / 0' -ForegroundColor DarkYellow }
+        default { Write-Host '无效选项，请输入 1 / 2 / 3 / 4 / 5 / 6 / 7 / 0' -ForegroundColor DarkYellow }
     }
 }

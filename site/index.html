@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PATS · Primitive Antigravity Toast Service — 原生通知侧边栏交互展示</title>
-  <meta name="description" content="Windows 10/11 极轻原生 Rust 常驻通知侧边栏，实时捕获 Antigravity 待审批与完成通知，支持四向贴边状态机、三种原生拖曳吸附动效与无键盘 UIAutomation 对话直达。" />
+  <meta name="description" content="Windows 10/11 极轻原生 Rust 常驻通知侧边栏，实时捕获 Antigravity 待审批、智能体提问与会话完成通知，支持四向贴边状态机、三种原生拖曳吸附动效与无键盘 UIAutomation 对话直达。" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="./demo.js" defer></script>
@@ -16,7 +16,7 @@
       <a class="nav-brand" href="#top" aria-label="PATS 首页">
         <span class="nav-brand-bar" aria-hidden="true"></span>
         <span class="nav-brand-code">PATS // NOTIF</span>
-        <span class="nav-brand-ver">v0.1.0</span>
+        <span class="nav-brand-ver">v0.2.0</span>
       </a>
       <nav class="nav-links" aria-label="页面导航">
         <a href="#demo-stage">交互演示</a>
@@ -43,7 +43,7 @@
         <h1 class="hero-title">Primitive Antigravity Toast Service</h1>
         <p class="hero-lead">
           基于 <strong>Rust + Win32 + Direct2D</strong> 构建的极轻常驻通知侧边栏。
-          实时保留 <strong>Antigravity</strong> 的「待审批 / 会话完成」系统通知，
+          实时保留 <strong>Antigravity</strong> 的「待审批 / 智能体提问 / 会话完成」系统通知，
           提供四向贴边状态机、三套两段式拖曳吸附动效，以及零模拟按键的原生 UIAutomation 对话直达。
         </p>
 
@@ -61,7 +61,7 @@
         <dl class="hero-specs">
           <div class="spec-cell">
             <dt>Release 单文件</dt>
-            <dd>~1.9 MB</dd>
+            <dd>~2.0 MB</dd>
             <span class="spec-sub">零 Electron / WebView 依赖</span>
           </div>
           <div class="spec-cell">
@@ -101,6 +101,7 @@
             <div class="bar-zone bar-zone--triggers" role="group" aria-label="模拟通知">
               <span class="zone-label">模拟通知</span>
               <button type="button" class="trigger-btn trigger-btn--caution" id="btn-sim-approval">+ 待审批</button>
+              <button type="button" class="trigger-btn trigger-btn--caution" id="btn-sim-question">+ 待回答</button>
               <button type="button" class="trigger-btn trigger-btn--info" id="btn-sim-finished">+ 已完成</button>
             </div>
 
@@ -145,7 +146,7 @@
                         <div class="mock-line" style="width:54%;"></div>
                       </div>
                     </div>
-                    <div class="desktop-hint">单击滑块展开面板 · 拖曳滑块沿边对齐或拉离换边 · 点击空白处收起（全部已读后自动收为静默条）</div>
+                    <div class="desktop-hint">单击滑块展开（单条未读直开预览、原地双击直达）· 拖曳滑块或展开态顶栏换边 · 点击空白处收起</div>
                     <div class="jump-banner" id="jump-banner" role="status" aria-live="polite">
                       <span class="jump-banner-tag" id="jump-banner-tag">UIA TIER 1</span>
                       <span class="jump-banner-text" id="jump-banner-text">DIRECT → /c/--</span>
@@ -172,7 +173,7 @@
               <span class="tele-pill">DOCK: <strong id="tele-dock">R · Y:124</strong></span>
               <span class="tele-pill">STYLE: <strong id="tele-style">A · MORPH</strong></span>
             </div>
-            <div class="tele-hint" id="tele-hint">单击滑块展开 · 拖曳换边 · Esc / 右键取消 · 快捷键 1/2/3 切样式</div>
+            <div class="tele-hint" id="tele-hint">单条未读单击预览/双击直达 · 拖曳滑块或展开顶栏换边 · Esc / 右键取消 · 1/2/3 切样式</div>
           </div>
         </div>
         <p class="mobile-hint">提示：窄屏下画面已自动等比缩放，建议在桌面端拖曳滑块以获得完整体验，或点击「▶ 自动演示」观看动效流程。</p>
@@ -249,7 +250,7 @@
             <span class="feat-stripe" aria-hidden="true"></span>
             <div class="feat-code">01 // NATIVE RENDER</div>
             <h3 class="feat-title">Win32 + Direct2D 原生渲染</h3>
-            <p class="feat-body">不依赖 Electron 或 WebView 运行时，Release 单文件约 1.9 MB；Per-Monitor V2 感知系统 DPI 缩放，含待机 / Peek 外框周期脉冲与顶边防误触延迟，动画收敛后立即停用定时器。</p>
+            <p class="feat-body">不依赖 Electron 或 WebView 运行时，Release 单文件约 2.0 MB；Per-Monitor V2 感知系统 DPI 缩放，含待机 / Peek 外框周期脉冲与顶边防误触延迟，动画收敛后立即停用定时器。</p>
           </article>
 
           <article class="feat-card">
@@ -284,7 +285,7 @@
           <h2 class="section-title">缘起与隐私承诺</h2>
           <p class="qs-p">
             Windows 原生 Toast 弹窗几秒后就会消失。写这个工具最初是因为切出去打《明日方舟》卫戍协议时错过了 Antigravity 的授权确认提示；
-            于是用 Rust 写了一个常驻屏幕边缘的轻侧边栏，待审批亮起黄黑警戒态，一目了然且一键直达。
+            于是用 Rust 写了一个常驻屏幕边缘的轻侧边栏，待审批或智能体提问亮起黄黑警戒态，一目了然且一键直达。
           </p>
           <ul class="qs-list">
             <li><strong>零联网请求</strong>：100% 离线运行，不收集任何遥测或会话内容。</li>
@@ -429,7 +430,7 @@ cargo build --release
       </div>
 
       <!-- STATE 2: STANDBY -->
-      <div class="state-view view-standby" id="view-standby" role="button" tabindex="0" title="单击展开面板 · 拖曳换边">
+      <div class="state-view view-standby" id="view-standby" role="button" tabindex="0" title="单击展开或预览（单条未读）· 拖曳换边">
         <div class="sb-v" id="standby-v">
           <div class="sb-v-rail"></div>
           <div class="sb-v-hz hazard-yellow" id="sb-v-hz"></div>
@@ -498,7 +499,7 @@ cargo build --release
 
       <!-- STATE 4: EXPANDED UNIFIED PANEL -->
       <div class="state-view view-expanded" id="view-expanded">
-        <div class="exp-header" id="exp-header" role="button" tabindex="0" aria-label="点击收起通知面板" title="点击整栏收起贴边">
+        <div class="exp-header" id="exp-header" role="button" tabindex="0" aria-label="点击收起通知面板" title="点击整栏收起贴边 · 按住拖曳换边">
           <div class="exp-header-rail"></div>
           <div class="exp-header-title-wrap">
             <div class="exp-kicker">

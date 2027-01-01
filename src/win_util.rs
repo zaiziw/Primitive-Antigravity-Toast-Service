@@ -704,6 +704,7 @@ pub(crate) fn bring_window_to_foreground(hwnd: HWND) -> bool {
     false
 }
 
+#[allow(dead_code)]
 pub fn focus_antigravity_window(conversation_hint: Option<&str>) -> Option<HWND> {
     let candidates = list_antigravity_windows();
     if candidates.is_empty() {
@@ -725,11 +726,14 @@ pub fn jump_to_antigravity_conversation(
     auto_jump: bool,
     search_timeout_ms: u64,
 ) -> bool {
-    if list_antigravity_windows().is_empty() {
+    let candidates = list_antigravity_windows();
+    if candidates.is_empty() {
         return false;
     }
+    let best = select_antigravity_window(&candidates, conversation_hint);
+    let focused = bring_window_to_foreground(best.hwnd);
     if !auto_jump {
-        return focus_antigravity_window(conversation_hint).is_some();
+        return focused;
     }
 
     let target = crate::uia_jump::JumpTarget {

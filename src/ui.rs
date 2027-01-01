@@ -66,8 +66,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_ESCAPE,
+    GetAsyncKeyState, GetDoubleClickTime, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -78,14 +78,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow,
     GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
-    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, ULW_ALPHA, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_COMMAND,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    MA_ACTIVATE, MA_NOACTIVATE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WINDOW_CLASS_NAME: PCWSTR = w!("AgyNotifBarWindow");
@@ -312,14 +311,7 @@ enum PendingActionKind {
     },
     StandbyToSilentStage2,
     StandbyToSilentReveal,
-    FinishPeekJump {
-        key: String,
-        conversation_id: Option<String>,
-        hint: Option<String>,
-        body: String,
-        kind: NotifKind,
-        arrival: i64,
-    },
+    FinishPeekJump,
     FinishPeekJumpRetract,
     FinishPeekDisappear {
         mode: PeekDisappearMode,
@@ -327,11 +319,6 @@ enum PendingActionKind {
     },
     FinishExpandedJump {
         key: String,
-        conversation_id: Option<String>,
-        hint: Option<String>,
-        body: String,
-        kind: NotifKind,
-        arrival: i64,
     },
     FinishExpandedJumpRetract,
     StartCardCollapseGap {
@@ -542,6 +529,10 @@ struct AppState {
     // Core 4-state shell
     view: ViewState,
     peek_item_key: Option<String>,
+    peek_temp_offset_dip: Option<f32>,
+    peek_offset_anim: Option<FloatAnim>,
+    peek_dblclick_guard: Option<PeekDblClickGuard>,
+    peek_dblclick_armed_down: Option<POINT>,
     peek_remaining_ms: f32,
     peek_hover_hold: bool,
     peek_locked_label: Option<&'static str>,
@@ -1108,6 +1099,20 @@ impl StandbyOwnedFormats {
     }
 }
 
+pub(crate) fn standby_caution_label(items: &[NotifItem]) -> &'static str {
+    let has_appr = items
+        .iter()
+        .any(|i| !i.read && i.kind == NotifKind::Approval);
+    let has_q = items
+        .iter()
+        .any(|i| !i.read && i.kind == NotifKind::Question);
+    match (has_appr, has_q) {
+        (true, false) => "CAUTION // 待审批",
+        (false, true) => "CAUTION // 待回答",
+        _ => "CAUTION // 待处理",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_standby_content(
     factory: &ID2D1Factory,
@@ -1118,6 +1123,7 @@ pub(crate) fn draw_standby_content(
     edge: DockEdge,
     unread: usize,
     tone: ShellTone,
+    caution_label: &str,
     rail_thick: f32,
     chev_shift: f32,
     sheen_p: Option<f32>,
@@ -1231,7 +1237,7 @@ pub(crate) fn draw_standby_content(
                 brush,
             );
             let label = match tone {
-                ShellTone::Caution => "CAUTION // 待审批",
+                ShellTone::Caution => caution_label,
                 ShellTone::Unread => "UNREAD // 新完成",
                 ShellTone::Standby => "STANDBY // 待机",
             };
@@ -1647,6 +1653,86 @@ fn compute_scrollbar_thumb(
     };
     let thumb_top = list_top + 4.0 + ratio * (track_h - thumb_h);
     Some((thumb_top, thumb_h))
+}
+
+fn single_unread_item(items: &[NotifItem]) -> Option<&NotifItem> {
+    let mut found: Option<&NotifItem> = None;
+    for item in items {
+        if !item.read {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(item);
+        }
+    }
+    found
+}
+
+fn compute_aligned_peek_offset_dip(
+    edge: DockEdge,
+    work_h_dip: f32,
+    base_offset_dip: f32,
+    peek_h_dip: f32,
+    body_top_rel_dip: f32,
+    body_bot_rel_dip: f32,
+    click_y_dip: f32,
+) -> Option<f32> {
+    if edge.is_horizontal() {
+        return None;
+    }
+    let max_top = (work_h_dip - peek_h_dip).max(0.0);
+    let default_top = base_offset_dip.clamp(0.0, max_top);
+    let margin = ((body_bot_rel_dip - body_top_rel_dip) * 0.2).clamp(4.0, 10.0);
+    let rel_click = click_y_dip - default_top;
+    if rel_click >= body_top_rel_dip + margin && rel_click <= body_bot_rel_dip - margin {
+        return None;
+    }
+    let body_center_rel = 0.5 * (body_top_rel_dip + body_bot_rel_dip);
+    let target = (click_y_dip - body_center_rel).clamp(0.0, max_top);
+    if (target - default_top).abs() < 1.0 {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PeekDblClickGuard {
+    opened_at: Instant,
+    origin_screen: POINT,
+    window_ms: u32,
+}
+
+fn point_within_dip(a: POINT, b: POINT, max_dip: f32, eff_dpi: f32) -> bool {
+    let scale = (eff_dpi / 96.0).max(1.0);
+    let dx = (a.x - b.x) as f32 / scale;
+    let dy = (a.y - b.y) as f32 / scale;
+    (dx * dx + dy * dy).sqrt() <= max_dip
+}
+
+fn peek_dblclick_guard_active(
+    guard: Option<PeekDblClickGuard>,
+    now: Instant,
+    cursor_screen: POINT,
+    eff_dpi: f32,
+) -> bool {
+    let Some(g) = guard else {
+        return false;
+    };
+    let elapsed_ms = now.saturating_duration_since(g.opened_at).as_secs_f32() * 1000.0;
+    if elapsed_ms > g.window_ms as f32 {
+        return false;
+    }
+    point_within_dip(cursor_screen, g.origin_screen, 6.0, eff_dpi)
+}
+
+fn query_double_click_window_ms() -> u32 {
+    let raw = unsafe { GetDoubleClickTime() };
+    if raw == 0 {
+        500
+    } else {
+        raw.clamp(300, 800)
+    }
 }
 
 fn click_targets_match(pressed: HitTarget, released: HitTarget) -> bool {
@@ -2239,6 +2325,10 @@ impl AppState {
             fmt_toast,
             view: initial_view,
             peek_item_key: items.iter().find(|i| !i.read).map(|i| i.key.clone()),
+            peek_temp_offset_dip: None,
+            peek_offset_anim: None,
+            peek_dblclick_guard: None,
+            peek_dblclick_armed_down: None,
             peek_remaining_ms: PEEK_DURATION_MS,
             peek_hover_hold: false,
             peek_locked_label: None,
@@ -2341,7 +2431,7 @@ impl AppState {
         if self.view == ViewState::Peek {
             if let Some(pk) = self.peek_item_key.as_deref() {
                 if let Some(item) = items.iter().find(|i| i.key == pk) {
-                    return if item.kind == NotifKind::Approval {
+                    return if item.kind.is_action_required() {
                         ShellTone::Caution
                     } else {
                         ShellTone::Unread
@@ -2353,7 +2443,7 @@ impl AppState {
         if !has_unread {
             return ShellTone::Standby;
         }
-        if items.iter().any(|i| !i.read && i.kind == NotifKind::Approval) {
+        if items.iter().any(|i| !i.read && i.kind.is_action_required()) {
             ShellTone::Caution
         } else {
             ShellTone::Unread
@@ -2457,6 +2547,8 @@ impl AppState {
         self.standby_wake_start = None;
         self.standby_retract_start = None;
         self.peek_body_retract_start = None;
+        self.peek_dblclick_guard = None;
+        self.peek_dblclick_armed_down = None;
         self.reset_outline_pulse();
         self.peek_ribbon = None;
         self.peek_locked_label = None;
@@ -2641,6 +2733,85 @@ impl AppState {
         }
     }
 
+    fn base_vertical_offset_dip(&self, target_h_dip: f32) -> f32 {
+        let d = dims_for_edge(self.config.dock_edge);
+        let (rc, _) = compute_docked_shell_rect(
+            self.monitor_work,
+            self.eff_dpi,
+            self.config.dock_edge,
+            self.config.dock_offset_dip,
+            d.standby_w,
+            target_h_dip,
+        );
+        let scale = (self.eff_dpi / 96.0).max(1.0);
+        (rc.top - self.monitor_work.top) as f32 / scale
+    }
+
+    fn current_vertical_offset_dip(&self, now: Instant) -> f32 {
+        if let Some(pa) = self.peek_offset_anim {
+            pa.value(now)
+        } else if let Some(temp) = self.peek_temp_offset_dip {
+            temp
+        } else {
+            let scale = (self.eff_dpi / 96.0).max(1.0);
+            (self.last_shell_rc.top - self.monitor_work.top) as f32 / scale
+        }
+    }
+
+    fn is_peek_dblclick_guard_active_now(&self) -> bool {
+        if self.view != ViewState::Peek || self.busy_lock || self.peek_dblclick_guard.is_none() {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        peek_dblclick_guard_active(self.peek_dblclick_guard, Instant::now(), pt, self.eff_dpi)
+    }
+
+    fn open_single_unread_peek(&mut self, item_key: String, click_pt: POINT) {
+        let now = Instant::now();
+        let scale = (self.eff_dpi / 96.0).max(1.0);
+        let prev_top_dip = (self.last_shell_rc.top - self.monitor_work.top) as f32 / scale;
+        self.peek_item_key = Some(item_key);
+        let items = self.visible_items();
+        let peek_h = self.measure_peek_height(&items);
+        let b_dip = border_dip(self.eff_dpi);
+        let (_, it, _, ib) = inner_body_insets(self.config.dock_edge, b_dip);
+        let body_top_rel = it + PEEK_META_H;
+        let body_bot_rel = (peek_h - ib - PEEK_PROGRESS_H - PEEK_ACTIONS_H).max(body_top_rel + 16.0);
+        let work_h_dip = (self.monitor_work.bottom - self.monitor_work.top).max(1) as f32 / scale;
+        let base_off = self.config.dock_offset_dip.unwrap_or(164.0);
+        let click_y_dip = (click_pt.y - self.monitor_work.top) as f32 / scale;
+        let aligned = compute_aligned_peek_offset_dip(
+            self.config.dock_edge,
+            work_h_dip,
+            base_off,
+            peek_h,
+            body_top_rel,
+            body_bot_rel,
+            click_y_dip,
+        );
+        self.peek_temp_offset_dip = aligned;
+        self.peek_offset_anim = aligned.and_then(|target| {
+            if self.reduced_motion {
+                None
+            } else {
+                Some(FloatAnim::new(prev_top_dip, target, now, 0.0, 260.0, EASE_OP))
+            }
+        });
+        self.transition_to(ViewState::Peek, false, true, Some(click_pt));
+        self.peek_dblclick_guard = Some(PeekDblClickGuard {
+            opened_at: Instant::now(),
+            origin_screen: click_pt,
+            window_ms: query_double_click_window_ms(),
+        });
+        self.peek_dblclick_armed_down = None;
+        self.verify_pointer_still_inside();
+        self.sync_anim_timer();
+        self.render_and_present();
+    }
+
     fn transition_to(
         &mut self,
         next_view: ViewState,
@@ -2712,6 +2883,37 @@ impl AppState {
         let cut = outer_chamfer_for_state(actual_next);
         let sh = shadow_offset_for_state(actual_next);
 
+        let dur = if is_waking {
+            250.0
+        } else if is_collapsing {
+            230.0
+        } else {
+            360.0
+        };
+        if actual_next != ViewState::Peek {
+            if prev == ViewState::Peek
+                && (self.peek_temp_offset_dip.is_some() || self.peek_offset_anim.is_some())
+            {
+                let cur_off = self.current_vertical_offset_dip(Instant::now());
+                self.peek_temp_offset_dip = None;
+                if no_morph || self.reduced_motion || self.config.dock_edge.is_horizontal() {
+                    self.peek_offset_anim = None;
+                } else {
+                    let target_off = self.base_vertical_offset_dip(th);
+                    self.peek_offset_anim = Some(FloatAnim::new(
+                        cur_off,
+                        target_off,
+                        Instant::now(),
+                        0.0,
+                        dur,
+                        EASE_OP,
+                    ));
+                }
+            } else {
+                self.peek_temp_offset_dip = None;
+                self.peek_offset_anim = None;
+            }
+        }
         if no_morph || self.reduced_motion {
             let now = Instant::now();
             self.shell_w_anim = FloatAnim::new(tw, tw, now, 0.0, 1.0, EASE_OP);
@@ -2721,13 +2923,6 @@ impl AppState {
             self.shell_w_cur = tw;
             self.shell_h_cur = th;
         } else {
-            let dur = if is_waking {
-                250.0
-            } else if is_collapsing {
-                230.0
-            } else {
-                360.0
-            };
             self.start_morph_to(tw, th, cut, sh, dur);
         }
 
@@ -2819,13 +3014,15 @@ impl AppState {
             return;
         };
         self.busy_lock = true;
+        self.peek_dblclick_guard = None;
+        self.peek_dblclick_armed_down = None;
         self.reset_outline_pulse();
         self.peek_hover_hold = true;
         self.peek_locked_label = Some("LOCK");
         let now = Instant::now();
         self.peek_ribbon = Some(RibbonState {
             text: "↵ DIRECT // 正在跳转".to_string(),
-            text_rgb: if item.kind == NotifKind::Approval {
+            text_rgb: if item.kind.is_action_required() {
                 COL_YELLOW
             } else {
                 COL_BLUE_BRIGHT
@@ -2839,18 +3036,16 @@ impl AppState {
             });
             self.peek_body_sheen = Some(now);
         }
-        let hold_ms = if self.reduced_motion { 90.0 } else { 330.0 };
-        self.schedule_action(
-            hold_ms,
-            PendingActionKind::FinishPeekJump {
-                key: item.key,
-                conversation_id: item.conversation_id,
-                hint: item.conversation_hint,
-                body: item.body,
-                kind: item.kind,
-                arrival: item.arrival_unix_secs,
-            },
+        self.launch_jump_now(
+            &item.key,
+            item.kind,
+            &item.body,
+            item.arrival_unix_secs,
+            item.conversation_id,
+            item.conversation_hint,
         );
+        let hold_ms = if self.reduced_motion { 90.0 } else { 330.0 };
+        self.schedule_action(hold_ms, PendingActionKind::FinishPeekJump);
         self.sync_anim_timer();
         self.render_and_present();
     }
@@ -2896,7 +3091,7 @@ impl AppState {
         }
         self.peek_ribbon = Some(RibbonState {
             text: "↵ DIRECT // 正在跳转".to_string(),
-            text_rgb: if card.kind == NotifKind::Approval {
+            text_rgb: if card.kind.is_action_required() {
                 COL_YELLOW
             } else {
                 COL_BLUE_BRIGHT
@@ -2909,17 +3104,18 @@ impl AppState {
                 kind: ReticleKind::JumpLock,
             });
         }
+        self.launch_jump_now(
+            &card.key,
+            card.kind,
+            &card.body,
+            card.arrival_unix_secs,
+            card.conversation_id,
+            card.conversation_hint,
+        );
         let lock_ms = if self.reduced_motion { 90.0 } else { 340.0 };
         self.schedule_action(
             lock_ms,
-            PendingActionKind::FinishExpandedJump {
-                key: card.key,
-                conversation_id: card.conversation_id,
-                hint: card.conversation_hint,
-                body: card.body,
-                kind: card.kind,
-                arrival: card.arrival_unix_secs,
-            },
+            PendingActionKind::FinishExpandedJump { key: card.key },
         );
         self.sync_anim_timer();
         self.render_and_present();
@@ -3014,7 +3210,7 @@ impl AppState {
         self.render_and_present();
     }
 
-    fn perform_jump_and_mark_read(
+    fn launch_jump_now(
         &mut self,
         key: &str,
         kind: NotifKind,
@@ -3048,6 +3244,26 @@ impl AppState {
                     resolved_hint = Some(m.hint);
                 }
             }
+        } else if (resolved_id.is_none() || resolved_hint.is_none())
+            && kind == NotifKind::Question
+        {
+            if let Some(m) = crate::transcript::resolve_question_match(body, arrival) {
+                if let Ok(mut guard) = self.shared.lock() {
+                    if guard.history.set_conversation_info(
+                        key,
+                        Some(m.conversation_id.clone()),
+                        Some(m.hint.clone()),
+                    ) {
+                        save_history(&guard.history);
+                    }
+                }
+                if resolved_id.is_none() {
+                    resolved_id = Some(m.conversation_id);
+                }
+                if resolved_hint.is_none() {
+                    resolved_hint = Some(m.hint);
+                }
+            }
         } else if resolved_id.is_none() && kind == NotifKind::Finished {
             if let Some(title) = resolved_hint.as_deref() {
                 if let Some(cid) =
@@ -3064,8 +3280,25 @@ impl AppState {
                     resolved_id = Some(cid);
                 }
             }
+        } else if (resolved_id.is_none() || resolved_hint.is_none()) && kind == NotifKind::Other {
+            if let Some(m) = crate::transcript::resolve_other_match(body, arrival) {
+                if let Ok(mut guard) = self.shared.lock() {
+                    if guard.history.set_conversation_info(
+                        key,
+                        Some(m.conversation_id.clone()),
+                        Some(m.hint.clone()),
+                    ) {
+                        save_history(&guard.history);
+                    }
+                }
+                if resolved_id.is_none() {
+                    resolved_id = Some(m.conversation_id);
+                }
+                if resolved_hint.is_none() {
+                    resolved_hint = Some(m.hint);
+                }
+            }
         }
-        self.reload_items_cache();
         let _ = jump_to_antigravity_conversation(
             resolved_id.as_deref(),
             resolved_hint.as_deref(),
@@ -3078,6 +3311,10 @@ impl AppState {
         if self.config.dock_edge == edge {
             return;
         }
+        self.peek_temp_offset_dip = None;
+        self.peek_offset_anim = None;
+        self.peek_dblclick_guard = None;
+        self.peek_dblclick_armed_down = None;
         self.config.dock_edge = edge;
         self.config.dock_offset_dip = None;
         save_config(&self.config);
@@ -3097,9 +3334,13 @@ impl AppState {
 
     fn begin_active_drag(&mut self, pt: POINT) {
         self.clear_pending_transitions();
+        self.peek_temp_offset_dip = None;
+        self.peek_offset_anim = None;
         self.drag_settle_anim = None;
         self.dwell_start = None;
         self.silent_grace_until = None;
+        self.exp_header_hover_t = 0.0;
+        self.exp_header_sheen = None;
         self.reset_outline_pulse();
         let dims = dims_for_edge(self.config.dock_edge);
         let now = Instant::now();
@@ -3124,7 +3365,12 @@ impl AppState {
         );
         self.shell_w_cur = dims.standby_w;
         self.shell_h_cur = dims.standby_h;
-        self.drag.activate(pt, self.last_shell_rc);
+        self.drag.activate(pt, self.last_shell_rc, self.reduced_motion);
+        unsafe {
+            if let Ok(cur) = LoadCursorW(None, IDC_SIZEALL) {
+                let _ = SetCursor(cur);
+            }
+        }
         let items = self.visible_items();
         let unread = items.iter().filter(|i| !i.read).count();
         let tone = self.shell_tone(&items);
@@ -3141,6 +3387,25 @@ impl AppState {
         self.sync_anim_timer();
     }
 
+    fn restore_expanded_after_drag(&mut self, prev_scroll: f32) {
+        let dims = dims_for_edge(self.config.dock_edge);
+        let (_, fx_side) = compute_docked_shell_rect(
+            self.monitor_work,
+            self.eff_dpi,
+            self.config.dock_edge,
+            self.config.dock_offset_dip,
+            dims.expanded_w,
+            dims.expanded_h,
+        );
+        self.fx_side = fx_side;
+        self.transition_to(ViewState::Expanded, false, true, None);
+        if prev_scroll > 0.5 {
+            self.scroll_y = prev_scroll;
+            self.scroll_target_y = prev_scroll;
+            self.render_and_present();
+        }
+    }
+
     fn cancel_active_drag(&mut self) {
         if !self.drag.is_active() {
             return;
@@ -3148,9 +3413,9 @@ impl AppState {
         let was_rail = self.drag.phase() == DragPhase::Rail;
         let from_off = self.drag.rail_offset_dip();
         let to_off = self.drag.orig_offset_dip();
+        let from_expanded = self.drag.from_expanded();
+        let prev_scroll = self.scroll_y;
         self.drag.cancel();
-        let items = self.visible_items();
-        let rest = self.rest_state(&items);
         if was_rail && !self.reduced_motion && (from_off - to_off).abs() > 0.5 {
             self.drag_settle_anim = Some(FloatAnim::new(
                 from_off,
@@ -3163,7 +3428,13 @@ impl AppState {
         } else {
             self.drag_settle_anim = None;
         }
-        self.transition_to(rest, true, false, None);
+        if from_expanded {
+            self.restore_expanded_after_drag(prev_scroll);
+        } else {
+            let items = self.visible_items();
+            let rest = self.rest_state(&items);
+            self.transition_to(rest, true, false, None);
+        }
         self.verify_pointer_still_inside();
         self.sync_anim_timer();
     }
@@ -3206,6 +3477,13 @@ impl AppState {
         );
         self.shell_w_cur = dims.standby_w;
         self.shell_h_cur = dims.standby_h;
+        if commit.from_expanded {
+            let prev_scroll = self.scroll_y;
+            self.restore_expanded_after_drag(prev_scroll);
+            self.verify_pointer_still_inside();
+            self.sync_anim_timer();
+            return;
+        }
         if !self.reduced_motion {
             if commit.switched_edge {
                 self.standby_wake_start = Some(now);
@@ -3282,6 +3560,12 @@ impl AppState {
             return true;
         }
         if self.drag_settle_anim.map(|a| !a.is_done(now)).unwrap_or(false) {
+            return true;
+        }
+        if self.peek_offset_anim.map(|a| !a.is_done(now)).unwrap_or(false) {
+            return true;
+        }
+        if self.peek_dblclick_guard.is_some() {
             return true;
         }
         if !self.pending_actions.is_empty() {
@@ -3510,6 +3794,17 @@ impl AppState {
                 self.drag_settle_anim = None;
             }
         }
+        if let Some(pa) = self.peek_offset_anim {
+            if pa.is_done(now) {
+                self.peek_offset_anim = None;
+            }
+        }
+        if let Some(g) = self.peek_dblclick_guard {
+            let elapsed_ms = now.saturating_duration_since(g.opened_at).as_secs_f32() * 1000.0;
+            if elapsed_ms > g.window_ms as f32 {
+                self.peek_dblclick_guard = None;
+            }
+        }
 
         // 1. Due scheduled actions
         let mut due_actions = Vec::new();
@@ -3587,9 +3882,10 @@ impl AppState {
         }
         Self::step_hover(&mut self.exp_header_hover_t, exp_h_want, dt_ms, self.reduced_motion);
 
+        let guard_active = self.is_peek_dblclick_guard_active_now();
         let peek_b_want = self.pointer_inside_shell
             && self.view == ViewState::Peek
-            && self.peek_body_hit.contains(self.hover_x, self.hover_y);
+            && (guard_active || self.peek_body_hit.contains(self.hover_x, self.hover_y));
         if peek_b_want && self.peek_body_hover_t < 0.02 && !self.reduced_motion {
             self.peek_body_sheen = Some(now);
         }
@@ -3597,6 +3893,7 @@ impl AppState {
 
         let peek_c_want = self.pointer_inside_shell
             && self.view == ViewState::Peek
+            && !guard_active
             && self.peek_close_hit.contains(self.hover_x, self.hover_y);
         if peek_c_want && self.peek_close_hover_t < 0.02 && !self.reduced_motion {
             self.peek_close_sheen = Some(now);
@@ -3604,7 +3901,11 @@ impl AppState {
         Self::step_hover(&mut self.peek_close_hover_t, peek_c_want, dt_ms, self.reduced_motion);
 
         let peek_hit = if self.pointer_inside_shell && self.view == ViewState::Peek && !self.busy_lock {
-            self.hit_test_dip(self.hover_x, self.hover_y)
+            if guard_active {
+                HitTarget::PeekBody
+            } else {
+                self.hit_test_dip(self.hover_x, self.hover_y)
+            }
         } else {
             HitTarget::None
         };
@@ -3752,6 +4053,23 @@ impl AppState {
                 self.view = target;
                 let items = self.visible_items();
                 let (tw, th) = self.target_dims(target, &items);
+                if self.peek_temp_offset_dip.is_some() || self.peek_offset_anim.is_some() {
+                    let cur_off = self.current_vertical_offset_dip(now);
+                    self.peek_temp_offset_dip = None;
+                    if self.reduced_motion || self.config.dock_edge.is_horizontal() {
+                        self.peek_offset_anim = None;
+                    } else {
+                        let target_off = self.base_vertical_offset_dip(th);
+                        self.peek_offset_anim = Some(FloatAnim::new(
+                            cur_off,
+                            target_off,
+                            now,
+                            0.0,
+                            230.0,
+                            EASE_OP,
+                        ));
+                    }
+                }
                 self.start_morph_to(
                     tw,
                     th,
@@ -3789,22 +4107,8 @@ impl AppState {
                 self.busy_lock = false;
                 self.verify_pointer_still_inside();
             }
-            PendingActionKind::FinishPeekJump {
-                key,
-                conversation_id,
-                hint,
-                body,
-                kind,
-                arrival,
-            } => {
-                self.perform_jump_and_mark_read(
-                    &key,
-                    kind,
-                    &body,
-                    arrival,
-                    conversation_id,
-                    hint,
-                );
+            PendingActionKind::FinishPeekJump => {
+                self.reload_items_cache();
                 if self.reduced_motion {
                     self.peek_ribbon = None;
                     self.peek_locked_label = None;
@@ -3840,22 +4144,8 @@ impl AppState {
                 self.busy_lock = false;
                 self.collapse_to_rest();
             }
-            PendingActionKind::FinishExpandedJump {
-                key,
-                conversation_id,
-                hint,
-                body,
-                kind,
-                arrival,
-            } => {
-                self.perform_jump_and_mark_read(
-                    &key,
-                    kind,
-                    &body,
-                    arrival,
-                    conversation_id,
-                    hint,
-                );
+            PendingActionKind::FinishExpandedJump { key } => {
+                self.reload_items_cache();
                 if self.reduced_motion {
                     self.list_is_jumping = false;
                     self.reticles = None;
@@ -3992,6 +4282,12 @@ impl AppState {
             Some(self.drag.rail_offset_dip())
         } else if let Some(sa) = self.drag_settle_anim {
             Some(sa.value(now))
+        } else if let Some(pa) = self.peek_offset_anim {
+            Some(pa.value(now))
+        } else if self.peek_temp_offset_dip.is_some()
+            && (self.view == ViewState::Peek || self.retreat_view == Some(ViewState::Peek))
+        {
+            self.peek_temp_offset_dip
         } else {
             self.config.dock_offset_dip
         };
@@ -4621,6 +4917,7 @@ impl AppState {
                 self.config.dock_edge,
                 unread,
                 tone,
+                standby_caution_label(items),
                 rail_thick,
                 chev_shift,
                 sheen_p,
@@ -4822,10 +5119,11 @@ impl AppState {
             );
 
             // Dot + Code + Time
-            let code_txt = if item.kind == NotifKind::Approval {
-                "CAUTION // 待审批"
-            } else {
-                "RI // 已完成"
+            let code_txt = match item.kind {
+                NotifKind::Approval => "CAUTION // 待审批",
+                NotifKind::Question => "CAUTION // 待回答",
+                NotifKind::Finished => "RI // 已完成",
+                NotifKind::Other => "RI // 通知",
             };
             let rel = format_relative_time(item.arrival_unix_secs, Utc::now().timestamp());
             let rel_w: Vec<u16> = rel.encode_utf16().collect();
@@ -5070,8 +5368,13 @@ impl AppState {
                 brush,
             );
 
+            let guard_active = self.is_peek_dblclick_guard_active_now();
             let peek_hit_now = if self.pointer_inside_shell && !self.busy_lock {
-                self.hit_test_dip(self.hover_x, self.hover_y)
+                if guard_active {
+                    HitTarget::PeekBody
+                } else {
+                    self.hit_test_dip(self.hover_x, self.hover_y)
+                }
             } else {
                 HitTarget::None
             };
@@ -5801,18 +6104,19 @@ impl AppState {
                     }
 
                     // Card border & background colors interpolated smoothly by read_t
-                    let is_approval = item.kind == NotifKind::Approval;
-                    let unread_border = if is_approval { COL_YELLOW_BORDER } else { 0x3E454C };
+                    let is_caution = item.kind.is_action_required();
+                    let is_cmd_strip = item.kind == NotifKind::Approval;
+                    let unread_border = if is_caution { COL_YELLOW_BORDER } else { 0x3E454C };
                     let mut border_rgb = lerp_rgb(unread_border, 0xC2C7C2, read_t);
                     if anim.jump_target {
-                        border_rgb = if is_approval { COL_YELLOW } else { COL_BLUE };
+                        border_rgb = if is_caution { COL_YELLOW } else { COL_BLUE };
                     } else if hov_e > 0.1 {
                         border_rgb = lerp_rgb(border_rgb, lerp_rgb(COL_INK, 0x6E777E, read_t), hov_e);
                     }
-                    let unread_bg = if is_approval { COL_PAPER_CAUTION } else { COL_PAPER_BRIGHT };
+                    let unread_bg = if is_caution { COL_PAPER_CAUTION } else { COL_PAPER_BRIGHT };
                     let bg_rgb = lerp_rgb(unread_bg, COL_READ_BG, read_t);
-                    let rail_rgb = lerp_rgb(if is_approval { COL_YELLOW } else { COL_BLUE }, COL_GRAY, read_t);
-                    let code_rgb = lerp_rgb(if is_approval { COL_YELLOW_TEXT } else { COL_BLUE_PAPER }, COL_READ_TEXT, read_t);
+                    let rail_rgb = lerp_rgb(if is_caution { COL_YELLOW } else { COL_BLUE }, COL_GRAY, read_t);
+                    let code_rgb = lerp_rgb(if is_caution { COL_YELLOW_TEXT } else { COL_BLUE_PAPER }, COL_READ_TEXT, read_t);
                     let title_rgb = lerp_rgb(COL_TEXT, COL_READ_TEXT, read_t);
                     let body_rgb = lerp_rgb(COL_BODY, 0x717A80, read_t);
 
@@ -5865,12 +6169,15 @@ impl AppState {
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
 
-                        let code_str = if item.read {
-                            if is_approval { "READ // 待审批" } else { "READ // 已完成" }
-                        } else if is_approval {
-                            "CAUTION // 待审批"
-                        } else {
-                            "RI // 已完成"
+                        let code_str = match (item.read, item.kind) {
+                            (true, NotifKind::Approval) => "READ // 待审批",
+                            (true, NotifKind::Question) => "READ // 待回答",
+                            (true, NotifKind::Finished) => "READ // 已完成",
+                            (true, NotifKind::Other) => "READ // 通知",
+                            (false, NotifKind::Approval) => "CAUTION // 待审批",
+                            (false, NotifKind::Question) => "CAUTION // 待回答",
+                            (false, NotifKind::Finished) => "RI // 已完成",
+                            (false, NotifKind::Other) => "RI // 通知",
                         };
                         let rel = format_relative_time(item.arrival_unix_secs, now_secs);
                         let code_w: Vec<u16> = code_str.encode_utf16().collect();
@@ -5964,7 +6271,7 @@ impl AppState {
                         if !item.body.is_empty() {
                             let by = txt_r.t + 19.0;
                             let bh = (txt_r.b - by).max(14.0);
-                            if is_approval {
+                            if is_cmd_strip {
                                 let sr = RectF::new(txt_r.l, by, txt_r.r, by + bh);
                                 brush.SetColor(&color_hex(COL_INK, lerp(0.06, 0.04, read_t) * op));
                                 rt.FillRectangle(&sr.to_d2d(), brush);
@@ -6609,6 +6916,10 @@ impl AppState {
     }
 
     fn handle_display_change(&mut self) {
+        self.peek_temp_offset_dip = None;
+        self.peek_offset_anim = None;
+        self.peek_dblclick_guard = None;
+        self.peek_dblclick_armed_down = None;
         self.refresh_monitor();
         self.render_and_present();
     }
@@ -6682,11 +6993,22 @@ unsafe fn wnd_proc_inner(
             let _ = ValidateRect(hwnd, None);
             LRESULT(0)
         }
+        WM_MOUSEACTIVATE => {
+            if !ptr.is_null() {
+                let state = &*ptr;
+                if state.view == ViewState::Expanded && !state.busy_lock {
+                    return LRESULT(MA_ACTIVATE as isize);
+                }
+            }
+            LRESULT(MA_NOACTIVATE as isize)
+        }
         WM_SETCURSOR => {
             if !ptr.is_null() {
                 let state = &*ptr;
                 let cur_id = if state.drag.is_active() {
                     IDC_SIZEALL
+                } else if state.pointer_inside_shell && state.is_peek_dblclick_guard_active_now() {
+                    IDC_HAND
                 } else {
                     let hit = if state.pointer_inside_shell {
                         state.hit_test_dip(state.hover_x, state.hover_y)
@@ -6709,6 +7031,19 @@ unsafe fn wnd_proc_inner(
         WM_MOUSEMOVE => {
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                if state.peek_dblclick_guard.is_some() {
+                    let mut cur_pt = POINT::default();
+                    if GetCursorPos(&mut cur_pt).is_ok()
+                        && !peek_dblclick_guard_active(
+                            state.peek_dblclick_guard,
+                            Instant::now(),
+                            cur_pt,
+                            state.eff_dpi,
+                        )
+                    {
+                        state.peek_dblclick_guard = None;
+                    }
+                }
                 if state.drag.is_pending() {
                     let mut cur_pt = POINT::default();
                     if GetCursorPos(&mut cur_pt).is_ok() && state.drag.crossed_threshold(cur_pt) {
@@ -6820,6 +7155,7 @@ unsafe fn wnd_proc_inner(
             if !ptr.is_null() {
                 let state = &mut *ptr;
                 state.pointer_inside_shell = false;
+                state.peek_dblclick_guard = None;
                 state.hover_x = -100.0;
                 state.hover_y = -100.0;
                 state.last_hover_target = HitTarget::None;
@@ -6852,11 +7188,29 @@ unsafe fn wnd_proc_inner(
                     let sy = py - state.last_shell_win_off.1;
                     let x = sx as f32 / scale;
                     let y = sy as f32 / scale;
-                    let t = state.hit_test_dip(x, y);
+                    let mut t = state.hit_test_dip(x, y);
+                    if state.view == ViewState::Peek && !state.busy_lock {
+                        let mut down_pt = POINT::default();
+                        if GetCursorPos(&mut down_pt).is_ok()
+                            && peek_dblclick_guard_active(
+                                state.peek_dblclick_guard,
+                                Instant::now(),
+                                down_pt,
+                                state.eff_dpi,
+                            )
+                        {
+                            t = HitTarget::PeekBody;
+                            state.peek_dblclick_armed_down = Some(down_pt);
+                        } else {
+                            state.peek_dblclick_armed_down = None;
+                        }
+                    } else {
+                        state.peek_dblclick_armed_down = None;
+                    }
                     if t == HitTarget::Silent {
                         state.dwell_start = None;
                     }
-                    if matches!(t, HitTarget::Silent | HitTarget::Standby) {
+                    if matches!(t, HitTarget::Silent | HitTarget::Standby | HitTarget::ExpHeader) {
                         let mut down_pt = POINT::default();
                         if GetCursorPos(&mut down_pt).is_ok() {
                             state.drag.begin_pending(
@@ -6866,6 +7220,7 @@ unsafe fn wnd_proc_inner(
                                 state.eff_dpi,
                                 state.config.dock_edge,
                                 state.config.dock_offset_dip,
+                                t == HitTarget::ExpHeader,
                             );
                         }
                     }
@@ -6910,6 +7265,7 @@ unsafe fn wnd_proc_inner(
                 let state = &mut *ptr;
                 let mut cur_pt = POINT::default();
                 let _ = GetCursorPos(&mut cur_pt);
+                let armed_down = state.peek_dblclick_armed_down.take();
                 let px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 let scale = (state.eff_dpi / 96.0).max(1.0);
@@ -6917,14 +7273,27 @@ unsafe fn wnd_proc_inner(
                 let sy = py - state.last_shell_win_off.1;
                 let x = sx as f32 / scale;
                 let y = sy as f32 / scale;
-                let released = state.hit_test_dip(x, y);
+                let mut released = state.hit_test_dip(x, y);
+                if pressed == HitTarget::PeekBody {
+                    if let Some(down_pt) = armed_down {
+                        if point_within_dip(cur_pt, down_pt, 6.0, state.eff_dpi) {
+                            released = HitTarget::PeekBody;
+                        }
+                    }
+                }
 
                 if !click_targets_match(pressed, released) {
                     return LRESULT(0);
                 }
                 match released {
                     HitTarget::Silent | HitTarget::Standby => {
-                        state.transition_to(ViewState::Expanded, false, true, Some(cur_pt));
+                        let single_key =
+                            single_unread_item(&state.visible_items()).map(|i| i.key.clone());
+                        if let Some(key) = single_key {
+                            state.open_single_unread_peek(key, cur_pt);
+                        } else {
+                            state.transition_to(ViewState::Expanded, false, true, Some(cur_pt));
+                        }
                     }
                     HitTarget::PeekBody => state.trigger_peek_jump(),
                     HitTarget::PeekClose => state.trigger_peek_disappear(PeekDisappearMode::Close),
@@ -6983,6 +7352,8 @@ unsafe fn wnd_proc_inner(
             if !ptr.is_null() {
                 let state = &mut *ptr;
                 state.pressed_target = HitTarget::None;
+                state.peek_dblclick_armed_down = None;
+                state.peek_dblclick_guard = None;
                 if state.drag.is_active() {
                     state.cancel_active_drag();
                 } else if state.drag.is_pending() {
@@ -6993,6 +7364,8 @@ unsafe fn wnd_proc_inner(
         }
         WM_RBUTTONDOWN => {
             if !ptr.is_null() {
+                (*ptr).peek_dblclick_armed_down = None;
+                (*ptr).peek_dblclick_guard = None;
                 if (*ptr).drag.is_active() {
                     (*ptr).suppress_next_rbutton_up = true;
                     (*ptr).pressed_target = HitTarget::None;
@@ -7088,15 +7461,28 @@ unsafe fn wnd_proc_inner(
         }
         WM_ACTIVATE => {
             if !ptr.is_null() {
-                let state = &mut *ptr;
-                let active_state = (wparam.0 & 0xFFFF) as u32;
-                if active_state == WA_INACTIVE
-                    && state.view == ViewState::Expanded
-                    && !state.busy_lock
-                    && !state.menu_open
-                {
-                    state.last_blank_collapse_at = Some(Instant::now());
-                    state.collapse_to_rest();
+                let need_release = {
+                    let state = &mut *ptr;
+                    let active_state = (wparam.0 & 0xFFFF) as u32;
+                    if active_state == WA_INACTIVE
+                        && state.view == ViewState::Expanded
+                        && !state.busy_lock
+                        && !state.menu_open
+                    {
+                        let had_pending = state.drag.is_pending();
+                        if had_pending {
+                            state.drag.reset();
+                            state.pressed_target = HitTarget::None;
+                        }
+                        state.last_blank_collapse_at = Some(Instant::now());
+                        state.collapse_to_rest();
+                        had_pending
+                    } else {
+                        false
+                    }
+                };
+                if need_release {
+                    let _ = ReleaseCapture();
                 }
             }
             LRESULT(0)
@@ -7108,6 +7494,12 @@ unsafe fn wnd_proc_inner(
                     (*ptr).cancel_active_drag();
                     let _ = ReleaseCapture();
                     return LRESULT(0);
+                }
+                let had_pending = (*ptr).drag.is_pending();
+                if had_pending {
+                    (*ptr).drag.reset();
+                    (*ptr).pressed_target = HitTarget::None;
+                    let _ = ReleaseCapture();
                 }
                 let state = &mut *ptr;
                 if state.view == ViewState::Expanded && !state.busy_lock {
@@ -7213,6 +7605,10 @@ unsafe fn wnd_proc_inner(
                         state.sync_anim_timer();
                         state.render_and_present();
                     } else {
+                        state.peek_temp_offset_dip = None;
+                        state.peek_offset_anim = None;
+                        state.peek_dblclick_guard = None;
+                        state.peek_dblclick_armed_down = None;
                         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         state.transition_to(ViewState::Peek, false, true, None);
                     }
@@ -7562,5 +7958,134 @@ mod tests {
         assert_eq!(store.items.len(), 1);
         assert!(store.items[0].read);
         assert!(store.dismissed_keys.is_empty());
+    }
+
+    #[test]
+    fn standby_caution_label_distinguishes_approval_question_and_mixed() {
+        use crate::model::classify_notification;
+
+        let appr = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cargo test".into()],
+            1,
+            "k-a",
+            134_429_265_309_689_373,
+        );
+        let q = classify_notification(
+            "electron.app.Antigravity",
+            vec!["智能体有多个问题需要您回答：".into(), "希望如何提交？".into()],
+            2,
+            "k-q",
+            134_429_265_309_689_374,
+        );
+        let mut read_appr = appr.clone();
+        read_appr.read = true;
+
+        assert_eq!(standby_caution_label(&[appr.clone()]), "CAUTION // 待审批");
+        assert_eq!(standby_caution_label(&[q.clone()]), "CAUTION // 待回答");
+        assert_eq!(standby_caution_label(&[appr, q.clone()]), "CAUTION // 待处理");
+        assert_eq!(standby_caution_label(&[read_appr, q]), "CAUTION // 待回答");
+    }
+
+    #[test]
+    fn single_unread_item_matches_only_when_exact_count_is_one() {
+        use crate::model::classify_notification;
+
+        let u1 = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cmd1".into()],
+            1,
+            "s-1",
+            134_429_265_309_689_373,
+        );
+        let u2 = classify_notification(
+            "electron.app.Antigravity",
+            vec!["请求您授权：".into(), "cmd2".into()],
+            2,
+            "s-2",
+            134_429_265_309_689_374,
+        );
+        let mut r1 = u1.clone();
+        r1.key = "r-1".into();
+        r1.read = true;
+
+        assert!(single_unread_item(&[]).is_none());
+        assert!(single_unread_item(&[r1.clone()]).is_none());
+        assert_eq!(
+            single_unread_item(&[r1.clone(), u1.clone()]).map(|i| i.key.as_str()),
+            Some(u1.key.as_str())
+        );
+        assert!(single_unread_item(&[u1, u2]).is_none());
+    }
+
+    #[test]
+    fn compute_aligned_peek_offset_dip_aligns_and_clamps_vertical_only() {
+        // Middle click already inside body safe margin => no shift
+        assert_eq!(
+            compute_aligned_peek_offset_dip(DockEdge::Right, 786.0, 164.0, 120.0, 32.0, 86.0, 223.0),
+            None
+        );
+        // Near-top click on Standby => shifts body center (59.0) onto click Y
+        let top_shift =
+            compute_aligned_peek_offset_dip(DockEdge::Right, 786.0, 164.0, 120.0, 32.0, 86.0, 170.0)
+                .expect("expected upward shift");
+        assert!((top_shift - 111.0).abs() < 0.001);
+        // Clamps to 0.0 at very top of work area
+        assert_eq!(
+            compute_aligned_peek_offset_dip(DockEdge::Left, 786.0, 164.0, 120.0, 32.0, 86.0, 20.0),
+            Some(0.0)
+        );
+        // Clamps to work_h - peek_h at very bottom of work area
+        assert_eq!(
+            compute_aligned_peek_offset_dip(DockEdge::Right, 786.0, 500.0, 140.0, 32.0, 106.0, 770.0),
+            Some(646.0)
+        );
+        // Horizontal docks never shift vertically
+        assert_eq!(
+            compute_aligned_peek_offset_dip(DockEdge::Top, 786.0, 24.0, 120.0, 32.0, 86.0, 10.0),
+            None
+        );
+        assert_eq!(
+            compute_aligned_peek_offset_dip(DockEdge::Bottom, 786.0, 24.0, 120.0, 32.0, 86.0, 770.0),
+            None
+        );
+    }
+
+    #[test]
+    fn peek_dblclick_guard_respects_time_and_dpi_scaled_distance() {
+        let t0 = Instant::now();
+        let origin = POINT { x: 100, y: 200 };
+        let guard = Some(PeekDblClickGuard {
+            opened_at: t0,
+            origin_screen: origin,
+            window_ms: 500,
+        });
+
+        assert!(!peek_dblclick_guard_active(None, t0, origin, 96.0));
+        assert!(peek_dblclick_guard_active(
+            guard,
+            t0 + Duration::from_millis(200),
+            POINT { x: 106, y: 200 },
+            96.0
+        ));
+        assert!(!peek_dblclick_guard_active(
+            guard,
+            t0 + Duration::from_millis(200),
+            POINT { x: 107, y: 200 },
+            96.0
+        ));
+        // At 125% DPI (120), 7px is 5.6 DIP <= 6.0 DIP
+        assert!(peek_dblclick_guard_active(
+            guard,
+            t0 + Duration::from_millis(200),
+            POINT { x: 107, y: 200 },
+            120.0
+        ));
+        assert!(!peek_dblclick_guard_active(
+            guard,
+            t0 + Duration::from_millis(501),
+            origin,
+            96.0
+        ));
     }
 }

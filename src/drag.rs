@@ -105,6 +105,7 @@ pub struct DragCommit {
     pub monitor_pref: DockMonitorPref,
     pub monitor_device: Option<String>,
     pub switched_edge: bool,
+    pub from_expanded: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +133,62 @@ pub fn compute_grab_along_dip(
         my_down - init_lead_dip
     };
     raw_grab.clamp(0.0, span_dip.max(0.0))
+}
+
+pub fn compute_drag_grab_along_dip(
+    down_pt: POINT,
+    work: RECT,
+    eff_dpi: f32,
+    edge: DockEdge,
+    init_lead_dip: f32,
+    span_dip: f32,
+    from_expanded: bool,
+) -> f32 {
+    if from_expanded {
+        (span_dip * 0.5).max(0.0)
+    } else {
+        compute_grab_along_dip(down_pt, work, eff_dpi, edge, init_lead_dip, span_dip)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_initial_rail_lead_dip(
+    cur_pt: POINT,
+    work: RECT,
+    eff_dpi: f32,
+    edge: DockEdge,
+    orig_lead_dip: f32,
+    grab_along_dip: f32,
+    standby_w_dip: f32,
+    standby_h_dip: f32,
+    from_expanded: bool,
+) -> f32 {
+    if !from_expanded {
+        return orig_lead_dip;
+    }
+    let scale = (eff_dpi / 96.0).max(1.0);
+    let mx_dip = (cur_pt.x - work.left) as f32 / scale;
+    let my_dip = (cur_pt.y - work.top) as f32 / scale;
+    let max_lead = max_standby_offset_dip(work, eff_dpi, edge, standby_w_dip, standby_h_dip);
+    let raw_lead = if edge.is_horizontal() {
+        mx_dip - grab_along_dip
+    } else {
+        my_dip - grab_along_dip
+    };
+    clamp_and_magnet_leading(raw_lead, max_lead, true).0
+}
+
+pub fn initial_drag_spawn_rect(cur_pt: POINT, shell_rc: RECT, from_expanded: bool) -> RECT {
+    if from_expanded {
+        RECT {
+            left: cur_pt.x,
+            top: cur_pt.y,
+            right: cur_pt.x,
+            bottom: cur_pt.y,
+        }
+    } else {
+        shell_rc
+    }
 }
 
 pub fn clamp_and_magnet_leading(
@@ -614,6 +671,7 @@ pub struct DragController {
     orig_edge: DockEdge,
     orig_offset_dip: f32,
     grab_along_dip: f32,
+    from_expanded: bool,
 
     // Live target
     target_mon_idx: usize,
@@ -861,6 +919,7 @@ impl DragController {
             orig_edge: DockEdge::Right,
             orig_offset_dip: 164.0,
             grab_along_dip: 0.0,
+            from_expanded: false,
             target_mon_idx: 0,
             target_edge: DockEdge::Right,
             target_leading_dip: 164.0,
@@ -927,6 +986,10 @@ impl DragController {
         self.orig_offset_dip
     }
 
+    pub fn from_expanded(&self) -> bool {
+        self.from_expanded
+    }
+
     pub fn rail_offset_dip(&self) -> f32 {
         standby_offset_dip_from_leading_dip(
             self.orig_mon.work,
@@ -942,6 +1005,7 @@ impl DragController {
         self.rail_pull_cur
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_pending(
         &mut self,
         down_pt: POINT,
@@ -950,6 +1014,7 @@ impl DragController {
         orig_eff_dpi: f32,
         orig_edge: DockEdge,
         orig_offset_dip: Option<f32>,
+        from_expanded: bool,
     ) {
         self.phase = DragPhase::Pending;
         self.down_pt = down_pt;
@@ -957,6 +1022,7 @@ impl DragController {
         self.orig_mon = orig_mon.clone();
         self.orig_eff_dpi = orig_eff_dpi.max(96.0);
         self.orig_edge = orig_edge;
+        self.from_expanded = from_expanded;
         let sb = dims_for_edge(orig_edge);
         let init_lead = leading_dip_from_standby_offset_dip(
             orig_mon.work,
@@ -979,13 +1045,14 @@ impl DragController {
         } else {
             sb.standby_h
         };
-        self.grab_along_dip = compute_grab_along_dip(
+        self.grab_along_dip = compute_drag_grab_along_dip(
             down_pt,
             orig_mon.work,
             self.orig_eff_dpi,
             orig_edge,
             init_lead,
             span,
+            from_expanded,
         );
     }
 
@@ -999,7 +1066,7 @@ impl DragController {
         dx.hypot(dy) >= DRAG_THRESHOLD_DIP * scale
     }
 
-    pub fn activate(&mut self, cur_pt: POINT, shell_rc: RECT) {
+    pub fn activate(&mut self, cur_pt: POINT, shell_rc: RECT, reduced_motion: bool) {
         let mut monitors = list_monitors();
         if monitors.is_empty() {
             monitors.push(self.orig_mon.clone());
@@ -1022,15 +1089,27 @@ impl DragController {
             sb.standby_w,
             sb.standby_h,
         );
-        self.rail_leading_cur = lead;
-        self.rail_leading_target = lead;
+        let start_lead = compute_initial_rail_lead_dip(
+            cur_pt,
+            self.orig_mon.work,
+            self.orig_eff_dpi,
+            self.orig_edge,
+            lead,
+            self.grab_along_dip,
+            sb.standby_w,
+            sb.standby_h,
+            self.from_expanded,
+        );
+        let init_rc = initial_drag_spawn_rect(cur_pt, shell_rc, self.from_expanded);
+        self.rail_leading_cur = start_lead;
+        self.rail_leading_target = start_lead;
         self.rail_vel = 0.0;
         self.rail_pull_cur = 0.0;
         self.rail_pull_target = 0.0;
-        self.target_leading_dip = lead;
+        self.target_leading_dip = start_lead;
         self.target_offset_dip = self.orig_offset_dip;
-        self.phys_x_px = (shell_rc.left + shell_rc.right) as f32 * 0.5;
-        self.phys_y_px = (shell_rc.top + shell_rc.bottom) as f32 * 0.5;
+        self.phys_x_px = (init_rc.left + init_rc.right) as f32 * 0.5;
+        self.phys_y_px = (init_rc.top + init_rc.bottom) as f32 * 0.5;
         self.vx_dip = 0.0;
         self.vy_dip = 0.0;
         self.rot_deg = 0.0;
@@ -1053,14 +1132,14 @@ impl DragController {
         self.platen_deg = platen_deg_for_edge(self.orig_edge);
         self.platen_ext = 0.0;
         self.platen_jaw_t = 0.0;
-        self.wall_leading_cur = lead;
+        self.wall_leading_cur = start_lead;
         self.wall_vel = 0.0;
         self.edge_wipe_start = None;
         self.vel_angle_inited = false;
         self.home_angle_inited = false;
         self.phase = DragPhase::Rail;
         self.cur_pt = cur_pt;
-        self.update_cursor(cur_pt, shell_rc, false);
+        self.update_cursor(cur_pt, init_rc, reduced_motion);
     }
 
     pub fn update_cursor(&mut self, pt: POINT, shell_rc: RECT, reduced_motion: bool) {
@@ -1433,6 +1512,7 @@ impl DragController {
             monitor_pref: pref,
             monitor_device: Some(target_mon.device_name),
             switched_edge,
+            from_expanded: self.from_expanded,
         };
         self.reset();
         Some(out)
@@ -1444,6 +1524,7 @@ impl DragController {
 
     pub fn reset(&mut self) {
         self.phase = DragPhase::Idle;
+        self.from_expanded = false;
         self.carrier.hide();
         self.edge_win.hide();
         self.trail.clear();
@@ -3019,6 +3100,7 @@ impl DragController {
                     edge,
                     unread_count,
                     tone,
+                    "CAUTION // 待处理",
                     3.0,
                     0.0,
                     None,
@@ -3845,5 +3927,88 @@ mod tests {
                 CARRIER_BEACON_H_DIP
             );
         }
+    }
+
+    #[test]
+    fn expanded_drag_helpers_center_grab_align_rail_and_spawn_at_cursor() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1112,
+            bottom: 786,
+        };
+        let eff_dpi = 96.0;
+        let down_pt = POINT { x: 900, y: 420 };
+        let shell_rc = RECT {
+            left: 824,
+            top: 414,
+            right: 1112,
+            bottom: 786,
+        };
+
+        let sb_v = dims_for_edge(DockEdge::Right);
+        let grab_v = compute_drag_grab_along_dip(
+            down_pt,
+            work,
+            eff_dpi,
+            DockEdge::Right,
+            660.0,
+            sb_v.standby_h,
+            true,
+        );
+        assert!((grab_v - sb_v.standby_h * 0.5).abs() < 1e-4);
+
+        let sb_h = dims_for_edge(DockEdge::Top);
+        let grab_h = compute_drag_grab_along_dip(
+            down_pt,
+            work,
+            eff_dpi,
+            DockEdge::Top,
+            700.0,
+            sb_h.standby_w,
+            true,
+        );
+        assert!((grab_h - sb_h.standby_w * 0.5).abs() < 1e-4);
+
+        // Even if saved orig_lead_dip was 660 (expanded clamped up to 414), rail aligns to cursor
+        let cur_pt = POINT { x: 1090, y: 426 };
+        let start_lead = compute_initial_rail_lead_dip(
+            cur_pt,
+            work,
+            eff_dpi,
+            DockEdge::Right,
+            660.0,
+            grab_v,
+            sb_v.standby_w,
+            sb_v.standby_h,
+            true,
+        );
+        assert!((start_lead - (426.0 - sb_v.standby_h * 0.5)).abs() <= MAGNET_SNAP_DIP);
+        assert_eq!(
+            compute_initial_rail_lead_dip(
+                cur_pt,
+                work,
+                eff_dpi,
+                DockEdge::Right,
+                660.0,
+                grab_v,
+                sb_v.standby_w,
+                sb_v.standby_h,
+                false,
+            ),
+            660.0
+        );
+
+        let spawn_exp = initial_drag_spawn_rect(cur_pt, shell_rc, true);
+        assert_eq!(
+            spawn_exp,
+            RECT {
+                left: 1090,
+                top: 426,
+                right: 1090,
+                bottom: 426,
+            }
+        );
+        assert_eq!(initial_drag_spawn_rect(cur_pt, shell_rc, false), shell_rc);
     }
 }

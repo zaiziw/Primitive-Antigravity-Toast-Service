@@ -66,14 +66,19 @@ fn run_check() -> i32 {
                 .iter()
                 .filter(|i| i.kind == NotifKind::Approval)
                 .count();
+            let questions = agy_items
+                .iter()
+                .filter(|i| i.kind == NotifKind::Question)
+                .count();
             let finished = agy_items
                 .iter()
                 .filter(|i| i.kind == NotifKind::Finished)
                 .count();
             println!(
-                "Fetched {} Antigravity toast(s) ({} approval, {} finished)",
+                "Fetched {} Antigravity toast(s) ({} approval, {} question, {} finished)",
                 agy_items.len(),
                 approvals,
+                questions,
                 finished
             );
             for (idx, item) in agy_items.iter().take(5).enumerate() {
@@ -327,7 +332,10 @@ fn main() {
     };
 
     let config = load_config();
-    let history = load_history();
+    let mut history = load_history();
+    if history.upgrade_legacy_items() {
+        model::save_history(&history);
+    }
     let shared = Arc::new(Mutex::new(wpn::SharedState { history }));
     let force_refresh = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::new(AtomicBool::new(false));

@@ -114,17 +114,37 @@ fn save_shared_history(shared: &Arc<Mutex<SharedState>>) {
 }
 
 fn enrich_item(resolver: &mut TranscriptResolver, item: &mut NotifItem, check_read: bool) {
-    if item.kind == NotifKind::Approval && item.conversation_id.is_none() {
-        if let Some(m) = resolver.resolve_approval_match(&item.body, item.arrival_unix_secs) {
-            item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
-        }
-    } else if item.kind == NotifKind::Finished && item.conversation_id.is_none() {
-        if let Some(title) = item.conversation_hint.as_deref() {
-            if let Some(cid) =
-                resolver.resolve_finished_conversation_id(title, item.arrival_unix_secs)
-            {
-                item.conversation_id = Some(cid);
+    if item.conversation_id.is_none() {
+        match item.kind {
+            NotifKind::Approval => {
+                if let Some(m) =
+                    resolver.resolve_approval_match(&item.body, item.arrival_unix_secs)
+                {
+                    item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
+                }
             }
+            NotifKind::Question => {
+                if let Some(m) =
+                    resolver.resolve_question_match(&item.body, item.arrival_unix_secs)
+                {
+                    item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
+                }
+            }
+            NotifKind::Finished => {
+                if let Some(title) = item.conversation_hint.as_deref() {
+                    if let Some(cid) =
+                        resolver.resolve_finished_conversation_id(title, item.arrival_unix_secs)
+                    {
+                        item.conversation_id = Some(cid);
+                    }
+                }
+            }
+            NotifKind::Other if item.is_antigravity() => {
+                if let Some(m) = resolver.resolve_other_match(&item.body, item.arrival_unix_secs) {
+                    item.apply_conversation_info(Some(m.conversation_id), Some(m.hint));
+                }
+            }
+            NotifKind::Other => {}
         }
     }
     if check_read {
@@ -323,7 +343,12 @@ pub fn spawn_watcher(
                             item.arrival_unix_secs,
                         ));
                     }
-                } else if is_fresh_live && item.kind == NotifKind::Approval {
+                } else if is_fresh_live
+                    && matches!(
+                        item.kind,
+                        NotifKind::Approval | NotifKind::Question | NotifKind::Other
+                    )
+                {
                     enrich_item(&mut resolver, item, false);
                 } else {
                     enrich_item(&mut resolver, item, true);
@@ -476,16 +501,17 @@ fn sync_annotations_once(
     is_initial: bool,
     retry_counts: &mut HashMap<String, u8>,
 ) -> bool {
-    struct UnreadSnap {
+    struct SyncSnap {
         key: String,
         kind: NotifKind,
         body: String,
         conversation_hint: Option<String>,
         conversation_id: Option<String>,
         arrival_unix_secs: i64,
+        read: bool,
     }
 
-    let snaps: Vec<UnreadSnap> = {
+    let snaps: Vec<SyncSnap> = {
         let Ok(guard) = shared.lock() else {
             return false;
         };
@@ -493,14 +519,15 @@ fn sync_annotations_once(
             .history
             .items
             .iter()
-            .filter(|i| !i.read && i.is_antigravity())
-            .map(|i| UnreadSnap {
+            .filter(|i| i.is_antigravity() && (!i.read || (is_initial && i.conversation_id.is_none())))
+            .map(|i| SyncSnap {
                 key: i.key.clone(),
                 kind: i.kind,
                 body: i.body.clone(),
                 conversation_hint: i.conversation_hint.clone(),
                 conversation_id: i.conversation_id.clone(),
                 arrival_unix_secs: i.arrival_unix_secs,
+                read: i.read,
             })
             .collect()
     };
@@ -550,6 +577,15 @@ fn sync_annotations_once(
                         backfilled.push((snap.key, m.conversation_id, Some(m.hint)));
                     }
                 }
+                NotifKind::Question => {
+                    if let Some(m) =
+                        resolver.resolve_question_match(&snap.body, snap.arrival_unix_secs)
+                    {
+                        conv_id = Some(m.conversation_id.clone());
+                        retry_counts.remove(&snap.key);
+                        backfilled.push((snap.key, m.conversation_id, Some(m.hint)));
+                    }
+                }
                 NotifKind::Finished => {
                     if let Some(title) = snap.conversation_hint.as_deref() {
                         if let Some(cid) = resolver
@@ -561,14 +597,24 @@ fn sync_annotations_once(
                         }
                     }
                 }
-                NotifKind::Other => {}
+                NotifKind::Other => {
+                    if let Some(m) =
+                        resolver.resolve_other_match(&snap.body, snap.arrival_unix_secs)
+                    {
+                        conv_id = Some(m.conversation_id.clone());
+                        retry_counts.remove(&snap.key);
+                        backfilled.push((snap.key, m.conversation_id, Some(m.hint)));
+                    }
+                }
             }
         }
 
-        if let Some(cid) = conv_id {
-            if !view_times.contains_key(&cid) {
-                if let Some(vs) = resolver.read_last_user_view_secs(&cid) {
-                    view_times.insert(cid, vs);
+        if !snap.read {
+            if let Some(cid) = conv_id {
+                if !view_times.contains_key(&cid) {
+                    if let Some(vs) = resolver.read_last_user_view_secs(&cid) {
+                        view_times.insert(cid, vs);
+                    }
                 }
             }
         }

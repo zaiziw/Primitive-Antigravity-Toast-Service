@@ -293,16 +293,6 @@ fn recent_annotation_ids_from_flat_dir(dir: &Path, limit: usize) -> Vec<(i64, St
     list
 }
 
-fn unwrap_possible_json_string(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        if let Ok(unwrapped) = serde_json::from_str::<String>(trimmed) {
-            return unwrapped;
-        }
-    }
-    raw.to_string()
-}
-
 fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -384,8 +374,90 @@ fn strip_trailing_ellipsis(s: &str) -> &str {
     }
 }
 
-fn extract_tool_call_args_from_tail(tail_text: &str) -> Vec<String> {
-    let mut arg_norms = Vec::new();
+#[derive(Debug, Clone, Default)]
+struct TailToolCallData {
+    all_args: Vec<String>,
+    question_texts: Vec<String>,
+}
+
+fn basic_json_unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('/') => out.push('/'),
+                Some('\'') => out.push('\''),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn push_norm_unique(out: &mut Vec<String>, raw: &str) {
+    let norm = collapse_ws(raw).to_lowercase();
+    if !norm.is_empty() && !out.iter().any(|existing| existing == &norm) {
+        out.push(norm);
+    }
+}
+
+fn collect_json_strings(
+    val: &Value,
+    all_out: &mut Vec<String>,
+    mut question_out: Option<&mut Vec<String>>,
+) {
+    match val {
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            let looks_json_container = trimmed.len() >= 2
+                && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                    || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+                    || (trimmed.starts_with('{') && trimmed.ends_with('}')));
+            if looks_json_container {
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    collect_json_strings(&parsed, all_out, question_out);
+                    return;
+                }
+            }
+            push_norm_unique(all_out, raw);
+            if raw.contains('\\') {
+                let unescaped = basic_json_unescape(raw);
+                push_norm_unique(all_out, &unescaped);
+            }
+        }
+        Value::Array(arr) => {
+            for elem in arr {
+                collect_json_strings(elem, all_out, question_out.as_deref_mut());
+            }
+        }
+        Value::Object(map) => {
+            if let Some(q_out) = question_out.as_deref_mut() {
+                if let Some(q) = map.get("question").and_then(Value::as_str) {
+                    push_norm_unique(q_out, q);
+                }
+            }
+            for v in map.values() {
+                collect_json_strings(v, all_out, question_out.as_deref_mut());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_tool_call_data_from_tail(tail_text: &str) -> TailToolCallData {
+    let mut data = TailToolCallData::default();
     for line in tail_text.lines().rev() {
         let trimmed = line.trim();
         if trimmed.is_empty() || !trimmed.contains("\"tool_calls\"") {
@@ -398,26 +470,44 @@ fn extract_tool_call_args_from_tail(tail_text: &str) -> Vec<String> {
             continue;
         };
         for tc in tool_calls {
+            let is_ask_question = tc
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|n| n.eq_ignore_ascii_case("ask_question"))
+                .unwrap_or(false);
             let Some(args) = tc.get("args").and_then(Value::as_object) else {
                 continue;
             };
             for val in args.values() {
-                let Some(raw) = val.as_str() else {
-                    continue;
-                };
-                let unwrapped = unwrap_possible_json_string(raw);
-                let arg_norm = collapse_ws(&unwrapped).to_lowercase();
-                if !arg_norm.is_empty() {
-                    arg_norms.push(arg_norm);
+                let prev_q = data.question_texts.len();
+                collect_json_strings(
+                    val,
+                    &mut data.all_args,
+                    if is_ask_question {
+                        Some(&mut data.question_texts)
+                    } else {
+                        None
+                    },
+                );
+                if is_ask_question && data.question_texts.len() == prev_q {
+                    if let Some(raw) = val.as_str() {
+                        let unescaped = basic_json_unescape(raw);
+                        push_norm_unique(&mut data.question_texts, &unescaped);
+                    }
                 }
             }
         }
     }
-    arg_norms
+    data
 }
 
-fn matches_approval_body(arg_norms: &[String], approval_body: &str) -> bool {
-    let body_collapsed = collapse_ws(approval_body);
+#[cfg(test)]
+fn extract_tool_call_args_from_tail(tail_text: &str) -> Vec<String> {
+    extract_tool_call_data_from_tail(tail_text).all_args
+}
+
+fn matches_body(candidates: &[String], body: &str, allow_reverse: bool) -> bool {
+    let body_collapsed = collapse_ws(body);
     let body_clean = strip_trailing_ellipsis(&body_collapsed);
     if body_clean.chars().count() < 4 {
         return false;
@@ -427,16 +517,20 @@ fn matches_approval_body(arg_norms: &[String], approval_body: &str) -> bool {
     let needle_prefix: String = body_clean.chars().take(48).collect::<String>().to_lowercase();
     let needle_prefix_len = needle_prefix.chars().count();
 
-    for arg_norm in arg_norms {
-        if arg_norm.contains(&needle_full)
-            || (needle_prefix_len >= 4 && arg_norm.contains(&needle_prefix))
-            || (arg_norm.chars().count() >= 6 && needle_full.contains(arg_norm.as_str()))
+    for cand in candidates {
+        if cand.contains(&needle_full)
+            || (needle_prefix_len >= 4 && cand.contains(&needle_prefix))
+            || (allow_reverse && cand.chars().count() >= 6 && needle_full.contains(cand.as_str()))
         {
             return true;
         }
     }
 
     false
+}
+
+fn matches_approval_body(arg_norms: &[String], approval_body: &str) -> bool {
+    matches_body(arg_norms, approval_body, true)
 }
 
 #[cfg(test)]
@@ -485,7 +579,7 @@ struct ApprovalCandidate {
 pub struct TranscriptResolver {
     roots: Vec<PathBuf>,
     approval_candidates: Option<Vec<ApprovalCandidate>>,
-    tail_args_cache: HashMap<PathBuf, Vec<String>>,
+    tail_data_cache: HashMap<PathBuf, TailToolCallData>,
     head_snippet_cache: HashMap<PathBuf, Option<String>>,
     finished_candidates: Option<Vec<(usize, i64, String)>>,
     annotation_cache: HashMap<(usize, String), Option<AnnotationMeta>>,
@@ -500,7 +594,7 @@ impl TranscriptResolver {
         Self {
             roots,
             approval_candidates: None,
-            tail_args_cache: HashMap::new(),
+            tail_data_cache: HashMap::new(),
             head_snippet_cache: HashMap::new(),
             finished_candidates: None,
             annotation_cache: HashMap::new(),
@@ -581,17 +675,18 @@ impl TranscriptResolver {
         self.approval_candidates = Some(candidates);
     }
 
-    fn candidate_tail_args(&mut self, path: &Path) -> &[String] {
-        if !self.tail_args_cache.contains_key(path) {
-            let args = read_tail_utf8(path, TAIL_MAX_BYTES)
-                .map(|tail| extract_tool_call_args_from_tail(&tail))
+    fn candidate_tail_data(&mut self, path: &Path) -> &TailToolCallData {
+        if !self.tail_data_cache.contains_key(path) {
+            let data = read_tail_utf8(path, TAIL_MAX_BYTES)
+                .map(|tail| extract_tool_call_data_from_tail(&tail))
                 .unwrap_or_default();
-            self.tail_args_cache.insert(path.to_path_buf(), args);
+            self.tail_data_cache.insert(path.to_path_buf(), data);
         }
-        self.tail_args_cache
-            .get(path)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.tail_data_cache.get(path).expect("inserted above")
+    }
+
+    fn candidate_tail_args(&mut self, path: &Path) -> &[String] {
+        &self.candidate_tail_data(path).all_args
     }
 
     fn candidate_head_snippet(&mut self, path: &Path) -> Option<String> {
@@ -683,6 +778,102 @@ impl TranscriptResolver {
         }
 
         None
+    }
+
+    pub fn resolve_question_match(
+        &mut self,
+        question_body: &str,
+        arrival_unix_secs: i64,
+    ) -> Option<ConversationMatch> {
+        if self.roots.is_empty() {
+            return None;
+        }
+        self.ensure_approval_candidates();
+        let meta_list: Vec<(usize, i64, PathBuf)> = self
+            .approval_candidates
+            .as_ref()?
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| (idx, c.mtime, c.transcript_path.clone()))
+            .collect();
+        if meta_list.is_empty() {
+            return None;
+        }
+
+        // Pass 1a: dedicated ask_question text match within 1 hour of arrival.
+        if arrival_unix_secs > 0 {
+            for (idx, mtime, tx_path) in &meta_list {
+                if (*mtime - arrival_unix_secs).abs() > 3600 {
+                    continue;
+                }
+                if matches_body(&self.candidate_tail_data(tx_path).question_texts, question_body, true) {
+                    if let Some(m) = self.build_match_for_candidate_idx(*idx) {
+                        return Some(m);
+                    }
+                }
+            }
+        }
+
+        // Pass 1b: dedicated ask_question text match across remaining candidates.
+        for (idx, mtime, tx_path) in &meta_list {
+            if arrival_unix_secs > 0 && (*mtime - arrival_unix_secs).abs() <= 3600 {
+                continue;
+            }
+            if matches_body(&self.candidate_tail_data(tx_path).question_texts, question_body, true) {
+                if let Some(m) = self.build_match_for_candidate_idx(*idx) {
+                    return Some(m);
+                }
+            }
+        }
+
+        // Pass 1c: safe forward-only fallback across all tool args (no reverse substring
+        // matching so short file paths like "src/ui.rs" in another conversation won't collide).
+        if arrival_unix_secs > 0 {
+            for (idx, mtime, tx_path) in &meta_list {
+                if (*mtime - arrival_unix_secs).abs() > 3600 {
+                    continue;
+                }
+                if matches_body(&self.candidate_tail_data(tx_path).all_args, question_body, false) {
+                    if let Some(m) = self.build_match_for_candidate_idx(*idx) {
+                        return Some(m);
+                    }
+                }
+            }
+        }
+        for (idx, mtime, tx_path) in &meta_list {
+            if arrival_unix_secs > 0 && (*mtime - arrival_unix_secs).abs() <= 3600 {
+                continue;
+            }
+            if matches_body(&self.candidate_tail_data(tx_path).all_args, question_body, false) {
+                if let Some(m) = self.build_match_for_candidate_idx(*idx) {
+                    return Some(m);
+                }
+            }
+        }
+
+        // Pass 2: unique fresh mtime fallback.
+        if arrival_unix_secs > 0 {
+            let matched_fresh: Vec<usize> = meta_list
+                .iter()
+                .filter(|(_, mtime, _)| {
+                    *mtime >= arrival_unix_secs - 10 && *mtime <= arrival_unix_secs + 15
+                })
+                .map(|(idx, _, _)| *idx)
+                .collect();
+            if matched_fresh.len() == 1 {
+                return self.build_match_for_candidate_idx(matched_fresh[0]);
+            }
+        }
+
+        None
+    }
+
+    pub fn resolve_other_match(
+        &mut self,
+        body: &str,
+        arrival_unix_secs: i64,
+    ) -> Option<ConversationMatch> {
+        self.resolve_question_match(body, arrival_unix_secs)
     }
 
     fn ensure_finished_candidates(&mut self) {
@@ -802,6 +993,17 @@ pub fn resolve_approval_match(
     arrival_unix_secs: i64,
 ) -> Option<ConversationMatch> {
     TranscriptResolver::new().resolve_approval_match(approval_body, arrival_unix_secs)
+}
+
+pub fn resolve_question_match(
+    question_body: &str,
+    arrival_unix_secs: i64,
+) -> Option<ConversationMatch> {
+    TranscriptResolver::new().resolve_question_match(question_body, arrival_unix_secs)
+}
+
+pub fn resolve_other_match(body: &str, arrival_unix_secs: i64) -> Option<ConversationMatch> {
+    TranscriptResolver::new().resolve_other_match(body, arrival_unix_secs)
 }
 
 #[cfg(test)]
@@ -963,5 +1165,59 @@ mod tests {
         assert_eq!(args, vec!["cargo test --release".to_string()]);
         assert!(matches_approval_body(&args, "cargo test --release"));
         assert!(!matches_approval_body(&args, "cargo test --debug"));
+    }
+
+    #[test]
+    fn ask_question_json_array_unescape_and_no_reverse_path_collision() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("agy-notif-bar-q-test-{stamp}"));
+        let conv_dir = root.join("conversations");
+        let ann_dir = root.join("annotations");
+        let log_q = root.join("brain").join("conv-q").join(".system_generated").join("logs");
+        let log_new = root.join("brain").join("conv-new").join(".system_generated").join("logs");
+        fs::create_dir_all(&conv_dir).unwrap();
+        fs::create_dir_all(&ann_dir).unwrap();
+        fs::create_dir_all(&log_q).unwrap();
+        fs::create_dir_all(&log_new).unwrap();
+
+        fs::write(conv_dir.join("conv-q.db"), b"").unwrap();
+        fs::write(conv_dir.join("conv-new.db"), b"").unwrap();
+
+        let tx_q = r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask_question","args":{"questions":"[{\"is_multi_select\":false,\"options\":[\"A\",\"B\"],\"question\":\"工作区除 \"Peek\" 改动外，还有 src/ui.rs\n和 README.md 未提交，希望如何提交？\"}]"}}]}"#;
+        let tx_new = r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file","args":{"Path":"\"src/ui.rs\""}}]}"#;
+        fs::write(log_q.join("transcript.jsonl"), tx_q).unwrap();
+        fs::write(log_new.join("transcript.jsonl"), tx_new).unwrap();
+
+        fs::write(ann_dir.join("conv-q.pbtxt"), r#"title:"Peak弹窗关闭与已读状态""#).unwrap();
+        fs::write(ann_dir.join("conv-new.pbtxt"), r#"title:"Other Active Chat""#).unwrap();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let body = r#"工作区除 "Peek" 改动外，还有 src/ui.rs 和 README.md 未提交，希望如何提交？"#;
+
+        let mut resolver = TranscriptResolver::with_roots(vec![root.clone()]);
+        let m = resolver
+            .resolve_question_match(body, now)
+            .expect("question should match conv-q, not conv-new");
+        assert_eq!(m.conversation_id, "conv-q");
+        assert_eq!(m.hint, "Peak弹窗关闭与已读状态");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ask_question_truncated_json_still_matches() {
+        let truncated = r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"工作区除 \"Peek\" 改动外，还有未提交文件，希望如何提交？\",\"opt"}}]}"#;
+        let data = extract_tool_call_data_from_tail(truncated);
+        assert!(matches_body(
+            &data.question_texts,
+            r#"工作区除 "Peek" 改动外，还有未提交文件，希望如何提交？"#,
+            true
+        ));
     }
 }
